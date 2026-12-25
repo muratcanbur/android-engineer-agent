@@ -292,6 +292,82 @@ def submit_stage(
         )
 
 
+def _validate_stage_artifact(
+    state: RunState,
+    stage: Stage,
+    artifact_path: Path | None,
+    review_verdict: str | None,
+) -> None:
+    """Enforce required stage artifacts for standard/complex runs and review."""
+    requires_doc = (
+        state.size in (TaskSize.STANDARD, TaskSize.COMPLEX)
+        and stage in (Stage.EXPLORE, Stage.SPEC, Stage.DESIGN)
+    ) or stage == Stage.REVIEW
+
+    if requires_doc:
+        if artifact_path is None:
+            raise ValueError(f"Stage '{stage.value}' requires an artifact file.")
+        resolved = artifact_path.resolve()
+        if not resolved.exists() or not resolved.read_text(encoding="utf-8").strip():
+            raise ValueError(f"Stage '{stage.value}' artifact is missing or empty: {resolved}")
+        if stage == Stage.SPEC and not re.search(
+            r"\bAC-\d+\b",
+            resolved.read_text(encoding="utf-8"),
+        ):
+            raise ValueError(
+                "Spec artifact must define at least one numbered AC-<n> criterion."
+            )
+
+    if stage == Stage.REVIEW and (
+        review_verdict is None or review_verdict.lower() not in ("approve", "request_changes")
+    ):
+        raise ValueError(
+            "Review stage requires verdict 'approve' or 'request_changes'."
+        )
+
+
+def escalate_run(
+    repo_path: Path,
+    run_id: str,
+    new_size: TaskSize,
+    reason: str = "",
+) -> RunState:
+    """Escalate task complexity (trivial -> standard -> complex); downgrades are rejected."""
+    order = {TaskSize.TRIVIAL: 0, TaskSize.STANDARD: 1, TaskSize.COMPLEX: 2}
+    with run_lock(repo_path, run_id):
+        state = load_run(repo_path, run_id)
+        if order[new_size] <= order[state.size]:
+            raise ValueError(
+                f"Cannot escalate from '{state.size.value}' to '{new_size.value}'."
+            )
+        was_trivial = state.size == TaskSize.TRIVIAL
+        state.size = new_size
+        if was_trivial and state.current_stage in (
+            Stage.IMPLEMENT,
+            Stage.VERIFY,
+            Stage.REVIEW,
+            Stage.DELIVER,
+        ):
+            state.current_stage = Stage.EXPLORE
+            for s in (
+                Stage.EXPLORE.value,
+                Stage.SPEC.value,
+                Stage.DESIGN.value,
+                Stage.IMPLEMENT.value,
+                Stage.VERIFY.value,
+                Stage.REVIEW.value,
+            ):
+                if s in state.completed_stages:
+                    state.completed_stages.remove(s)
+            state.review_verdict = None
+        if reason:
+            state.gate_history.setdefault("escalation", []).append(
+                {"to": new_size.value, "reason": reason, "at": _now_iso()}
+            )
+        save_run(repo_path, state)
+        return state
+
+
 def _submit_stage_locked(
     repo_path: Path,
     run_id: str,
@@ -301,17 +377,17 @@ def _submit_stage_locked(
     with_device: bool = False,
 ) -> tuple[RunState, list[GateResult]]:
     state = load_run(repo_path, run_id)
+    if stage == Stage.DELIVER:
+        raise ValueError("Stage 'deliver' can only be completed via deliver_run().")
     if state.current_stage != stage:
         raise ValueError(
             f"Run '{run_id}' is at stage '{state.current_stage.value}', "
             f"cannot submit '{stage.value}'"
         )
 
+    _validate_stage_artifact(state, stage, artifact_path, review_verdict)
     if artifact_path is not None:
-        resolved = artifact_path.resolve()
-        if not resolved.exists():
-            raise FileNotFoundError(f"Stage artifact not found: {resolved}")
-        state.artifacts[stage.value] = str(resolved)
+        state.artifacts[stage.value] = str(artifact_path.resolve())
 
     if stage == Stage.REVIEW and review_verdict is not None:
         state.review_verdict = review_verdict.lower()
@@ -345,6 +421,18 @@ def _submit_stage_locked(
     if needs_approval:
         state.pending_approvals = sorted(set(needs_approval))
         state.status = RunStatus.AWAITING_APPROVAL
+        save_run(repo_path, state)
+        return state, results
+
+    # Rework transition on rejected review
+    if stage == Stage.REVIEW and state.review_verdict == "request_changes":
+        state.current_stage = Stage.IMPLEMENT
+        state.review_verdict = None
+        state.artifacts.pop("verify", None)
+        for s in (Stage.IMPLEMENT.value, Stage.VERIFY.value, Stage.REVIEW.value):
+            if s in state.completed_stages:
+                state.completed_stages.remove(s)
+        state.status = RunStatus.IN_PROGRESS
         save_run(repo_path, state)
         return state, results
 
