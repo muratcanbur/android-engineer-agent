@@ -1,0 +1,29 @@
+# Canonical authority policy for Android Engineer Agent.
+# Paths are matched relative to the repository/worktree root.
+
+forbidden:
+  - "*.jks"
+  - "*.keystore"
+  - "**/keystore.properties"
+  - "**/*.p12"
+  - ".git/**"
+
+approval_required:
+  - "gradle/libs.versions.toml"
+  - "**/build.gradle"
+  - "**/build.gradle.kts"
+  - "build.gradle"
+  - "build.gradle.kts"
+  - "settings.gradle"
+  - "settings.gradle.kts"
+  - "gradle.properties"
+  - "**/AndroidManifest.xml"
+  - "AndroidManifest.xml"
+  - ".github/workflows/**"
+
+allowed:
+  - "**/src/**"
+  - "src/**"
+  - "**/res/**"
+  - "*.md"
+  - "**/*.md"

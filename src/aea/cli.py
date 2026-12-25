@@ -1,0 +1,188 @@
+"""Unified CLI entrypoint for `python3 -m aea`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from aea.adapters import export_target
+from aea.gates import run_all_gates
+from aea.gates.authority_gate import run_authority_gate
+from aea.gates.conventions_gate import run_conventions_gate
+from aea.gates.gradle_gate import run_gradle_gate
+from aea.gates.security_gate import run_security_gate
+from aea.gates.spec_gate import run_spec_gate
+from aea.installer import install_suite
+from aea.mcp_server import run_stdio_mcp
+from aea.models import Stage, TaskSize
+from aea.workflow import (
+    approve_paths,
+    build_review_packet,
+    deliver_run,
+    load_run,
+    start_run,
+    submit_stage,
+)
+
+
+def _print_json(data: object) -> None:
+    print(json.dumps(data, indent=2))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aea",
+        description="Android Engineer Agent — workflow, gates, and multi-platform suite.",
+    )
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Target repository path.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_start = sub.add_parser("start", help="Start a new spec-driven run.")
+    p_start.add_argument("task", help="Task description.")
+    p_start.add_argument(
+        "--size",
+        choices=[s.value for s in TaskSize],
+        default=TaskSize.STANDARD.value,
+    )
+    p_start.add_argument(
+        "--no-worktree",
+        action="store_true",
+        help="Run in-place without git worktree.",
+    )
+
+    p_status = sub.add_parser("status", help="Show run state.")
+    p_status.add_argument("run_id")
+
+    p_approve = sub.add_parser("approve", help="Record human approval for pending paths.")
+    p_approve.add_argument("run_id")
+    p_approve.add_argument("--paths", nargs="*", help="Specific relative paths to approve.")
+
+    p_submit = sub.add_parser("submit", help="Submit a stage and run its automated gates.")
+    p_submit.add_argument("run_id")
+    p_submit.add_argument("--stage", required=True, choices=[s.value for s in Stage])
+    p_submit.add_argument("--artifact", type=Path, default=None)
+    p_submit.add_argument("--verdict", choices=["approve", "request_changes"], default=None)
+    p_submit.add_argument("--with-device", action="store_true")
+
+    p_gate = sub.add_parser("gate", help="Run automated gates directly.")
+    p_gate.add_argument(
+        "name",
+        choices=["all", "authority", "security", "conventions", "gradle", "spec"],
+    )
+    p_gate.add_argument("--with-device", action="store_true")
+    p_gate.add_argument("--check-only", action="store_true")
+
+    p_packet = sub.add_parser("review-packet", help="Output independent review packet JSON.")
+    p_packet.add_argument("run_id")
+
+    p_deliver = sub.add_parser("deliver", help="Commit on run branch and write report.md.")
+    p_deliver.add_argument("run_id")
+    p_deliver.add_argument("--message", default=None)
+
+    p_export = sub.add_parser("export", help="Export canonical suite to target platform(s).")
+    p_export.add_argument(
+        "--target",
+        choices=["antigravity", "claude", "codex", "all"],
+        default="all",
+    )
+    p_export.add_argument("--output", type=Path, default=Path("dist"))
+
+    p_install = sub.add_parser("install", help="Install suite into a project or global config.")
+    p_install.add_argument(
+        "--target",
+        choices=["antigravity", "claude", "codex", "all"],
+        default="all",
+    )
+    p_install.add_argument("--scope", choices=["project", "global"], default="project")
+    p_install.add_argument("--project-dir", type=Path, default=Path.cwd())
+
+    sub.add_parser("mcp", help="Run optional stdio MCP server.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    repo = args.repo.resolve()
+
+    if args.command == "start":
+        state = start_run(
+            task=args.task,
+            repo_path=repo,
+            size=TaskSize(args.size),
+            use_worktree=not args.no_worktree,
+        )
+        _print_json(state.to_dict())
+        return 0
+
+    if args.command == "status":
+        _print_json(load_run(repo, args.run_id).to_dict())
+        return 0
+
+    if args.command == "approve":
+        state = approve_paths(repo, args.run_id, paths=args.paths)
+        _print_json(state.to_dict())
+        return 0
+
+    if args.command == "submit":
+        state, results = submit_stage(
+            repo_path=repo,
+            run_id=args.run_id,
+            stage=Stage(args.stage),
+            artifact_path=args.artifact,
+            review_verdict=args.verdict,
+            with_device=args.with_device,
+        )
+        _print_json({"state": state.to_dict(), "gates": [r.to_dict() for r in results]})
+        return 0 if all(r.passed for r in results) else 1
+
+    if args.command == "gate":
+        if args.name == "all":
+            results = run_all_gates(repo, with_device=args.with_device)
+            _print_json([r.to_dict() for r in results])
+            return 0 if all(r.passed for r in results) else 1
+        gate_map = {
+            "authority": lambda: run_authority_gate(repo),
+            "security": lambda: run_security_gate(repo),
+            "conventions": lambda: run_conventions_gate(repo),
+            "gradle": lambda: run_gradle_gate(repo, with_device=args.with_device),
+            "spec": lambda: run_spec_gate(repo),
+        }
+        res = gate_map[args.name]()
+        _print_json(res.to_dict())
+        return 0 if (res.passed or args.check_only) else 1
+
+    if args.command == "review-packet":
+        _print_json(build_review_packet(repo, args.run_id))
+        return 0
+
+    if args.command == "deliver":
+        state = deliver_run(repo, args.run_id, commit_message=args.message)
+        _print_json(state.to_dict())
+        return 0
+
+    if args.command == "export":
+        files = export_target(args.target, args.output.resolve())
+        _print_json({"exported": len(files), "output": str(args.output.resolve())})
+        return 0
+
+    if args.command == "install":
+        res = install_suite(
+            target=args.target,
+            scope=args.scope,
+            project_dir=args.project_dir,
+        )
+        _print_json({k: len(v) for k, v in res.items()})
+        return 0
+
+    if args.command == "mcp":
+        run_stdio_mcp(repo_path=repo)
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

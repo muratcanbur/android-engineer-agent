@@ -1,0 +1,190 @@
+"""Lightweight zero-dependency stdio JSON-RPC MCP server for Android Engineer Agent."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from aea.gates import run_all_gates
+from aea.models import Stage, TaskSize
+from aea.workflow import (
+    approve_paths,
+    build_review_packet,
+    deliver_run,
+    load_run,
+    start_run,
+    submit_stage,
+)
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "aea_start",
+        "description": "Start a new spec-driven Android engineering run.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "size": {"type": "string", "enum": ["trivial", "standard", "complex"]},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "aea_status",
+        "description": "Get the current state of an aea run.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "aea_approve",
+        "description": "Record human approval for pending approval_required files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "paths": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "aea_submit",
+        "description": "Submit a stage artifact and run its automated gates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "stage": {"type": "string"},
+                "artifact": {"type": "string"},
+                "verdict": {"type": "string", "enum": ["approve", "request_changes"]},
+                "with_device": {"type": "boolean"},
+            },
+            "required": ["run_id", "stage"],
+        },
+    },
+    {
+        "name": "aea_gate_run",
+        "description": "Run all automated gates in the repository.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"with_device": {"type": "boolean"}},
+        },
+    },
+    {
+        "name": "aea_review_packet",
+        "description": "Fetch the independent review packet for a run_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "aea_deliver",
+        "description": "Commit on the run branch and write report.md.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+]
+
+
+def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[str, Any]:
+    """Dispatch an MCP tool call to the Python workflow/gate engine."""
+    if name == "aea_start":
+        state = start_run(
+            task=args["task"],
+            repo_path=repo_path,
+            size=TaskSize(args.get("size", "standard")),
+        )
+        return state.to_dict()
+    if name == "aea_status":
+        return load_run(repo_path, args["run_id"]).to_dict()
+    if name == "aea_approve":
+        return approve_paths(repo_path, args["run_id"], paths=args.get("paths")).to_dict()
+    if name == "aea_submit":
+        artifact = Path(args["artifact"]) if args.get("artifact") else None
+        state, results = submit_stage(
+            repo_path=repo_path,
+            run_id=args["run_id"],
+            stage=Stage(args["stage"]),
+            artifact_path=artifact,
+            review_verdict=args.get("verdict"),
+            with_device=bool(args.get("with_device", False)),
+        )
+        return {"state": state.to_dict(), "gates": [r.to_dict() for r in results]}
+    if name == "aea_gate_run":
+        results = run_all_gates(repo_path, with_device=bool(args.get("with_device", False)))
+        return {"gates": [r.to_dict() for r in results]}
+    if name == "aea_review_packet":
+        return build_review_packet(repo_path, args["run_id"])
+    if name == "aea_deliver":
+        return deliver_run(repo_path, args["run_id"]).to_dict()
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_request(req: dict[str, Any], repo_path: Path) -> dict[str, Any] | None:
+    """Process a single JSON-RPC 2.0 MCP request."""
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "notifications/initialized":
+        return None
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "android-engineer-agent", "version": "0.1.0"},
+            },
+        }
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = req.get("params", {})
+        try:
+            payload = handle_tool_call(
+                params["name"],
+                params.get("arguments", {}),
+                repo_path,
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}]},
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": str(exc)}],
+                },
+            }
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def run_stdio_mcp(repo_path: Path) -> None:
+    """Run the stdio JSON-RPC loop."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        resp = handle_request(req, repo_path)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
