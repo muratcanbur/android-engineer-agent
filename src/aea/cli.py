@@ -14,7 +14,7 @@ from aea.gates.conventions_gate import run_conventions_gate
 from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
-from aea.installer import install_suite
+from aea.installer import install_suite, uninstall_suite
 from aea.mcp_server import run_stdio_mcp
 from aea.models import Stage, TaskSize
 from aea.workflow import (
@@ -103,6 +103,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_install.add_argument("--scope", choices=["project", "global"], default="project")
     p_install.add_argument("--project-dir", type=Path, default=Path.cwd())
+    p_install.add_argument("--dry-run", action="store_true")
+    p_install.add_argument(
+        "--on-conflict",
+        choices=["merge", "fail", "overwrite"],
+        default="merge",
+    )
+
+    p_uninstall = sub.add_parser("uninstall", help="Safely uninstall AEA-managed files.")
+    p_uninstall.add_argument("--scope", choices=["project", "global"], default="project")
+    p_uninstall.add_argument("--project-dir", type=Path, default=Path.cwd())
 
     sub.add_parser("mcp", help="Run optional stdio MCP server.")
     return parser
@@ -196,8 +206,15 @@ def main(argv: list[str] | None = None) -> int:
             target=args.target,
             scope=args.scope,
             project_dir=args.project_dir,
+            dry_run=args.dry_run,
+            on_conflict=args.on_conflict,
         )
-        _print_json({k: len(v) for k, v in res.items()})
+        _print_json(res)
+        return 0
+
+    if args.command == "uninstall":
+        res = uninstall_suite(scope=args.scope, project_dir=args.project_dir)
+        _print_json(res)
         return 0
 
     if args.command == "mcp":

@@ -12,7 +12,10 @@ TARGETS = ("antigravity", "claude", "codex")
 
 
 def default_suite_dir() -> Path:
-    """Locate the canonical suite/ directory relative to the package or CWD."""
+    """Locate the canonical suite directory (packaged wheel data first, then repo root)."""
+    packaged = Path(__file__).resolve().parents[1] / "suite_data"
+    if packaged.exists():
+        return packaged
     pkg_root = Path(__file__).resolve().parents[2]
     candidate = pkg_root / "suite"
     if candidate.exists():

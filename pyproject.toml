@@ -24,6 +24,9 @@ aea = "aea.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/aea"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"suite" = "aea/suite_data"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]

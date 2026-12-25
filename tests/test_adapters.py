@@ -38,7 +38,7 @@ def test_install_project_and_global(tmp_path: Path) -> None:
     project = tmp_path / "my-android-app"
     project.mkdir()
     res_proj = install_suite("all", scope="project", project_dir=project)
-    assert "antigravity" in res_proj
+    assert res_proj["installed_count"] > 0
     assert (project / ".aea" / "authority.yaml").exists()
     assert (project / "AGENTS.md").exists()
     assert (project / "CLAUDE.md").exists()
@@ -47,7 +47,7 @@ def test_install_project_and_global(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     res_glob = install_suite("all", scope="global", home_dir=fake_home)
-    assert "codex" in res_glob
+    assert res_glob["installed_count"] > 0
     assert (
         fake_home / ".gemini" / "config" / "plugins" / "android-engineer-agent" / "plugin.json"
     ).exists()
