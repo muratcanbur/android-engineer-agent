@@ -75,8 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate = sub.add_parser("gate", help="Run automated gates directly.")
     p_gate.add_argument(
         "name",
-        choices=["all", "authority", "security", "conventions", "gradle", "spec"],
+        choices=["all", "run", "authority", "security", "conventions", "gradle", "spec"],
     )
+    p_gate.add_argument("--all", dest="run_all", action="store_true")
     p_gate.add_argument("--with-device", action="store_true")
     p_gate.add_argument("--check-only", action="store_true")
 
@@ -160,19 +161,29 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "submit":
-        state, results = submit_stage(
-            repo_path=repo,
-            run_id=args.run_id,
-            stage=Stage(args.stage),
-            artifact_path=args.artifact,
-            review_verdict=args.verdict,
-            with_device=args.with_device,
-        )
+        try:
+            state, results = submit_stage(
+                repo_path=repo,
+                run_id=args.run_id,
+                stage=Stage(args.stage),
+                artifact_path=args.artifact,
+                review_verdict=args.verdict,
+                with_device=args.with_device,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _print_json({"error": str(exc), "status": "rejected"})
+            return 1
         _print_json({"state": state.to_dict(), "gates": [r.to_dict() for r in results]})
+        if state.status.value == "awaiting_approval":
+            return 2
+        if state.status.value == "blocked":
+            return 1
+        if args.stage == "review" and args.verdict == "request_changes":
+            return 3
         return 0 if all(r.passed for r in results) else 1
 
     if args.command == "gate":
-        if args.name == "all":
+        if args.name == "all" or (args.name == "run" and args.run_all) or args.name == "run":
             results = run_all_gates(repo, with_device=args.with_device)
             _print_json([r.to_dict() for r in results])
             return 0 if all(r.passed for r in results) else 1
@@ -192,7 +203,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "deliver":
-        state = deliver_run(repo, args.run_id, commit_message=args.message)
+        try:
+            state = deliver_run(repo, args.run_id, commit_message=args.message)
+        except Exception as exc:  # noqa: BLE001
+            _print_json({"error": str(exc), "status": "rejected"})
+            return 1
         _print_json(state.to_dict())
         return 0
 

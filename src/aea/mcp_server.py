@@ -95,17 +95,30 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _validate_tool_args(name: str, args: Any) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        raise ValueError("Tool arguments must be a JSON object.")
+    schema = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
+    if schema is None:
+        raise ValueError(f"Unknown tool: {name}")
+    for req_key in schema.get("required", []):
+        if req_key not in args or args[req_key] is None:
+            raise ValueError(f"Missing required argument '{req_key}' for '{name}'.")
+    return args
+
+
 def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[str, Any]:
     """Dispatch an MCP tool call to the Python workflow/gate engine."""
+    args = _validate_tool_args(name, args)
     if name == "aea_start":
         state = start_run(
-            task=args["task"],
+            task=str(args["task"]),
             repo_path=repo_path,
             size=TaskSize(args.get("size", "standard")),
         )
         return state.to_dict()
     if name == "aea_status":
-        return load_run(repo_path, args["run_id"]).to_dict()
+        return load_run(repo_path, str(args["run_id"])).to_dict()
     if name == "aea_approve":
         raise PermissionError(
             "Agents cannot grant human approval via MCP. "
@@ -115,27 +128,51 @@ def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[s
         artifact = Path(args["artifact"]) if args.get("artifact") else None
         state, results = submit_stage(
             repo_path=repo_path,
-            run_id=args["run_id"],
+            run_id=str(args["run_id"]),
             stage=Stage(args["stage"]),
             artifact_path=artifact,
             review_verdict=args.get("verdict"),
             with_device=bool(args.get("with_device", False)),
         )
-        return {"state": state.to_dict(), "gates": [r.to_dict() for r in results]}
+        return {
+            "status": state.status.value,
+            "current_stage": state.current_stage.value,
+            "all_gates_passed": all(r.passed for r in results),
+            "state": state.to_dict(),
+            "gates": [r.to_dict() for r in results],
+        }
     if name == "aea_gate_run":
         results = run_all_gates(repo_path, with_device=bool(args.get("with_device", False)))
-        return {"gates": [r.to_dict() for r in results]}
+        all_passed = all(r.passed for r in results)
+        return {
+            "all_passed": all_passed,
+            "status": "passed" if all_passed else "failed",
+            "gates": [r.to_dict() for r in results],
+        }
     if name == "aea_review_packet":
-        return build_review_packet(repo_path, args["run_id"])
+        return build_review_packet(repo_path, str(args["run_id"]))
     if name == "aea_deliver":
-        return deliver_run(repo_path, args["run_id"]).to_dict()
+        state = deliver_run(repo_path, str(args["run_id"]))
+        return {"status": state.status.value, "state": state.to_dict()}
     raise ValueError(f"Unknown tool: {name}")
 
 
-def handle_request(req: dict[str, Any], repo_path: Path) -> dict[str, Any] | None:
+def handle_request(req: Any, repo_path: Path) -> dict[str, Any] | None:
     """Process a single JSON-RPC 2.0 MCP request."""
+    if not isinstance(req, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
+        }
     method = req.get("method")
     req_id = req.get("id")
+    if not isinstance(method, str):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": "Invalid Request: missing string 'method'."},
+        }
     if method == "notifications/initialized":
         return None
     if method == "initialize":
@@ -151,17 +188,27 @@ def handle_request(req: dict[str, Any], repo_path: Path) -> dict[str, Any] | Non
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
-        params = req.get("params", {})
+        params = req.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params for tools/call."},
+            }
         try:
             payload = handle_tool_call(
                 params["name"],
                 params.get("arguments", {}),
                 repo_path,
             )
+            is_err = payload.get("status") == "blocked"
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}]},
+                "result": {
+                    "isError": is_err,
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                },
             }
         except Exception as exc:  # noqa: BLE001
             return {
@@ -169,7 +216,7 @@ def handle_request(req: dict[str, Any], repo_path: Path) -> dict[str, Any] | Non
                 "id": req_id,
                 "result": {
                     "isError": True,
-                    "content": [{"type": "text", "text": str(exc)}],
+                    "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}],
                 },
             }
     return {
@@ -185,8 +232,16 @@ def run_stdio_mcp(repo_path: Path) -> None:
         line = line.strip()
         if not line:
             continue
-        req = json.loads(line)
-        resp = handle_request(req, repo_path)
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            resp: dict[str, Any] | None = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+        else:
+            resp = handle_request(req, repo_path)
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
