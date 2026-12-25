@@ -56,7 +56,22 @@ def run_conventions_gate(
             text=True,
             check=False,
         )
-        effective_diff = res.stdout if res.returncode == 0 else ""
+        if res.returncode != 0:
+            return GateResult(
+                gate="conventions",
+                passed=False,
+                status="unavailable",
+                summary=f"Git diff failed in conventions gate: {res.stderr.strip()}",
+                findings=[
+                    Finding(
+                        severity="error",
+                        message="Failed to inspect git diff in conventions gate.",
+                        rule="conventions.git_error",
+                    )
+                ],
+                evidence={"convention_files": convention_files},
+            )
+        effective_diff = res.stdout
 
     findings: list[Finding] = []
     current_file: str | None = None

@@ -22,6 +22,7 @@ def run_gates_for_stage(
     with_device: bool = False,
     snapshot: ChangeSnapshot | None = None,
     trusted_repo_path: Path | None = None,
+    require_spec: bool = False,
 ) -> list[GateResult]:
     """Run the gates required for a given workflow stage."""
     approvals = approvals or []
@@ -60,7 +61,12 @@ def run_gates_for_stage(
             run_security_gate(worktree_path, snapshot=snapshot),
             run_conventions_gate(worktree_path, snapshot=snapshot),
             run_gradle_gate(worktree_path, with_device=with_device),
-            run_spec_gate(worktree_path, run_dir=run_dir, artifacts=artifacts),
+            run_spec_gate(
+                worktree_path,
+                run_dir=run_dir,
+                artifacts=artifacts,
+                require_spec=require_spec,
+            ),
         ]
 
     if stage == Stage.REVIEW:

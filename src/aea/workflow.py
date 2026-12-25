@@ -429,6 +429,7 @@ def _submit_stage_locked(
         with_device=with_device,
         snapshot=snapshot,
         trusted_repo_path=repo_path,
+        require_spec=state.size in (TaskSize.STANDARD, TaskSize.COMPLEX),
     )
     state.gate_history[stage.value] = [r.to_dict() for r in results]
 

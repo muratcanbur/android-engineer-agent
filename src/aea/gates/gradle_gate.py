@@ -1,4 +1,4 @@
-"""Gradle and optional adb instrumented test gate."""
+"""Gradle and optional adb instrumented test gate (fail-closed when required)."""
 
 from __future__ import annotations
 
@@ -24,15 +24,31 @@ def run_gradle_gate(
     tasks: list[str] | None = None,
     with_device: bool = False,
     timeout_seconds: int = 600,
+    allow_missing_wrapper: bool = False,
 ) -> GateResult:
-    """Run ./gradlew verification tasks in the worktree."""
+    """Run ./gradlew verification tasks in the worktree (fails closed if wrapper missing)."""
     gradlew = worktree_path / "gradlew"
     if not gradlew.exists():
+        if allow_missing_wrapper:
+            return GateResult(
+                gate="gradle",
+                passed=True,
+                status="not_applicable",
+                summary="No ./gradlew found; explicitly exempted.",
+                evidence={"gradlew_present": False, "exempted": True},
+            )
         return GateResult(
             gate="gradle",
-            passed=True,
-            status="skipped",
-            summary="No ./gradlew found in worktree; Gradle gate skipped.",
+            passed=False,
+            status="unavailable",
+            summary="No ./gradlew found in worktree; required Gradle verification unavailable.",
+            findings=[
+                Finding(
+                    severity="error",
+                    message="Missing ./gradlew wrapper; cannot run Gradle verification.",
+                    rule="gradle.missing_wrapper",
+                )
+            ],
             evidence={"gradlew_present": False},
         )
 
@@ -52,6 +68,15 @@ def run_gradle_gate(
             text=True,
             timeout=timeout_seconds,
             check=False,
+        )
+    except OSError as exc:
+        return GateResult(
+            gate="gradle",
+            passed=False,
+            status="unavailable",
+            summary=f"Failed to execute ./gradlew: {exc}",
+            findings=[Finding(severity="error", message=str(exc), rule="gradle.exec_error")],
+            evidence={"tasks": selected_tasks},
         )
     except subprocess.TimeoutExpired:
         return GateResult(

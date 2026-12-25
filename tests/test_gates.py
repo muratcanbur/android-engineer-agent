@@ -92,19 +92,29 @@ def test_spec_gate_verifies_acceptance_criteria(tmp_path: Path) -> None:
     missing = run_spec_gate(tmp_path, run_dir=run_dir)
     assert not missing.passed
 
-    evidence = {"AC-1": "LoginTest#succeeds", "AC-2": "LoginTest#error"}
     (run_dir / "verify.json").write_text(
-        json.dumps({"criteria_evidence": evidence}),
+        json.dumps(
+            {
+                "criteria_evidence": {
+                    "AC-1": {"type": "gradle_test", "ref": "LoginTest#succeeds", "passed": True},
+                    "AC-2": {"type": "gradle_test", "ref": "LoginTest#error", "passed": True},
+                }
+            }
+        ),
         encoding="utf-8",
     )
     ok = run_spec_gate(tmp_path, run_dir=run_dir)
     assert ok.passed
 
 
-def test_gradle_gate_skips_when_no_gradlew(tmp_path: Path) -> None:
+def test_gradle_gate_fails_closed_when_no_gradlew_and_exempt_allows(tmp_path: Path) -> None:
     res = run_gradle_gate(tmp_path)
-    assert res.passed
-    assert res.status == "skipped"
+    assert not res.passed
+    assert res.status == "unavailable"
+
+    exempt = run_gradle_gate(tmp_path, allow_missing_wrapper=True)
+    assert exempt.passed
+    assert exempt.status == "not_applicable"
 
 
 def test_authority_default_deny_and_protected_paths(tmp_path: Path) -> None:

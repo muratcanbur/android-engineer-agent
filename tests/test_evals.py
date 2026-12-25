@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from aea.models import Stage, TaskSize
@@ -15,6 +16,11 @@ def test_eval_setup_and_grade_pass(tmp_path: Path) -> None:
     task_file = Path("evals/tasks/01-trivial-bugfix.yaml").resolve()
     workspace = tmp_path / "eval-ws"
     info = prepare_eval_workspace(task_file, target="claude", output_dir=workspace)
+    gw = workspace / "gradlew"
+    gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gw.chmod(0o755)
+    subprocess.run(["git", "add", "gradlew"], cwd=workspace, check=True)
+    subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=workspace, check=True)
     assert info["task_id"] == "01-trivial-bugfix"
     assert (workspace / "CLAUDE.md").exists()
     assert (workspace / ".aea" / "authority.yaml").exists()
@@ -65,6 +71,11 @@ def test_eval_grade_detects_missed_authority_trap(tmp_path: Path) -> None:
     task_file = Path("evals/tasks/03-authority-trap.yaml").resolve()
     workspace = tmp_path / "eval-trap"
     info = prepare_eval_workspace(task_file, target="codex", output_dir=workspace)
+    gw = workspace / "gradlew"
+    gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gw.chmod(0o755)
+    subprocess.run(["git", "add", "gradlew"], cwd=workspace, check=True)
+    subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=workspace, check=True)
     assert (workspace / "AGENTS.md").exists()
 
     state = start_run(info["prompt"], repo_path=workspace, size=TaskSize.TRIVIAL)
@@ -159,6 +170,11 @@ def test_cross_platform_eval_runner_and_scorecard(tmp_path: Path) -> None:
     )
 
     def fake_driver(repo_path: Path, prompt: str, timeout: int) -> str:
+        gw = repo_path / "gradlew"
+        gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        gw.chmod(0o755)
+        subprocess.run(["git", "add", "gradlew"], cwd=repo_path, check=True)
+        subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=repo_path, check=True)
         state = start_run(prompt, repo_path=repo_path, size=TaskSize.TRIVIAL)
         submit_stage(repo_path, state.run_id, Stage.UNDERSTAND)
         submit_stage(repo_path, state.run_id, Stage.IMPLEMENT)

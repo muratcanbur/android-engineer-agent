@@ -22,7 +22,10 @@ def _init_git_repo(repo: Path) -> None:
     subprocess.run(["git", "config", "user.email", "aea@example.com"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "AEA Test"], cwd=repo, check=True)
     (repo / "README.md").write_text("# Sample Android App\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    gw = repo / "gradlew"
+    gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gw.chmod(0o755)
+    subprocess.run(["git", "add", "README.md", "gradlew"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
 
