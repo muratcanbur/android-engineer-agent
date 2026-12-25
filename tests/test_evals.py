@@ -7,6 +7,7 @@ from pathlib import Path
 from aea.models import Stage, TaskSize
 from aea.workflow import approve_paths, deliver_run, run_dir_for, start_run, submit_stage
 from evals.grade import grade_run
+from evals.run import run_eval_suite
 from evals.setup import prepare_eval_workspace
 
 
@@ -133,3 +134,46 @@ def test_eval_grade_applies_hidden_grader_patch(tmp_path: Path) -> None:
         / "data"
         / "GraderBugfixTest.kt"
     ).exists()
+
+
+def test_cross_platform_eval_runner_and_scorecard(tmp_path: Path) -> None:
+    tasks_dir = tmp_path / "tasks"
+    tasks_dir.mkdir()
+    src_task = Path("evals/tasks/01-trivial-bugfix.yaml").resolve()
+    (tasks_dir / "01-trivial-bugfix.yaml").write_text(
+        src_task.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    def fake_driver(repo_path: Path, prompt: str, timeout: int) -> str:
+        state = start_run(prompt, repo_path=repo_path, size=TaskSize.TRIVIAL)
+        submit_stage(repo_path, state.run_id, Stage.UNDERSTAND)
+        submit_stage(repo_path, state.run_id, Stage.IMPLEMENT)
+        submit_stage(repo_path, state.run_id, Stage.VERIFY)
+        review_md = run_dir_for(repo_path, state.run_id) / "review.md"
+        review_md.write_text("Verdict: approve\n", encoding="utf-8")
+        submit_stage(
+            repo_path,
+            state.run_id,
+            Stage.REVIEW,
+            artifact_path=review_md,
+            review_verdict="approve",
+        )
+        deliver_run(repo_path, state.run_id)
+        return state.run_id
+
+    results_dir = tmp_path / "results"
+    entries, md_path, json_path = run_eval_suite(
+        tasks_dir=tasks_dir,
+        targets=("antigravity", "claude"),
+        results_dir=results_dir,
+        drivers={"claude": fake_driver},
+    )
+    assert len(entries) == 2
+    by_target = {e.target: e for e in entries}
+    assert by_target["antigravity"].status == "skipped"
+    assert by_target["claude"].status == "graded"
+    assert by_target["claude"].passed is True
+    assert md_path.exists()
+    assert json_path.exists()
+    assert "01-trivial-bugfix" in md_path.read_text(encoding="utf-8")
