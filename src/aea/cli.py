@@ -49,7 +49,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument(
         "--no-worktree",
         action="store_true",
-        help="Run in-place without git worktree.",
+        help="Run in-place without git worktree (requires --allow-in-place).",
+    )
+    p_start.add_argument(
+        "--allow-in-place",
+        action="store_true",
+        help="Explicitly authorize in-place execution when --no-worktree is set.",
     )
 
     p_status = sub.add_parser("status", help="Show run state.")
@@ -113,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_path=repo,
             size=TaskSize(args.size),
             use_worktree=not args.no_worktree,
+            allow_in_place=args.allow_in_place,
         )
         _print_json(state.to_dict())
         return 0

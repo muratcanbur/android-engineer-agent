@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import re
 import subprocess
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,29 +33,87 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+_RUN_ID_RE = re.compile(r"^run-\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
+def validate_run_id(run_id: str) -> str:
+    """Validate run_id format and reject path traversal or special characters."""
+    if not run_id or not _RUN_ID_RE.match(run_id):
+        raise ValueError(f"Invalid run_id '{run_id}'.")
+    return run_id
+
+
+@contextmanager
+def run_lock(repo_path: Path, run_id: str) -> Iterator[None]:
+    """Acquire an exclusive file lock for a run to prevent concurrent state corruption."""
+    validate_run_id(run_id)
+    rdir = run_dir_for(repo_path, run_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    lock_path = rdir / "run.lock"
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def _runs_root(repo_path: Path) -> Path:
     return repo_path / ".aea" / "runs"
 
 
 def run_dir_for(repo_path: Path, run_id: str) -> Path:
+    validate_run_id(run_id)
     return _runs_root(repo_path) / run_id
 
 
 def load_run(repo_path: Path, run_id: str) -> RunState:
-    state_file = run_dir_for(repo_path, run_id) / "state.json"
+    validate_run_id(run_id)
+    repo_resolved = repo_path.resolve()
+    state_file = run_dir_for(repo_resolved, run_id) / "state.json"
     if not state_file.exists():
         raise FileNotFoundError(f"Run '{run_id}' not found at {state_file}")
-    return RunState.from_dict(json.loads(state_file.read_text(encoding="utf-8")))
+    state = RunState.from_dict(json.loads(state_file.read_text(encoding="utf-8")))
+    if state.run_id != run_id:
+        raise ValueError(f"Run ID mismatch: expected '{run_id}', found '{state.run_id}'.")
+    if Path(state.repo_path).resolve() != repo_resolved:
+        raise ValueError(
+            f"Repo path mismatch: expected '{repo_resolved}', found '{state.repo_path}'."
+        )
+    wt = Path(state.worktree_path).resolve()
+    if not wt.exists():
+        raise FileNotFoundError(f"Worktree path does not exist: {wt}")
+    if wt != repo_resolved:
+        expected_wt_root = (repo_resolved / ".aea" / "worktrees").resolve()
+        if expected_wt_root not in wt.parents:
+            raise ValueError(f"Worktree path escape detected: {wt}")
+    branch_res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=wt)
+    if branch_res.returncode != 0 or branch_res.stdout.strip() != state.branch:
+        raise ValueError(
+            f"Worktree branch mismatch: expected '{state.branch}', "
+            f"found '{branch_res.stdout.strip()}'."
+        )
+    return state
 
 
 def save_run(repo_path: Path, state: RunState) -> None:
+    validate_run_id(state.run_id)
     state.updated_at = _now_iso()
     run_dir = run_dir_for(repo_path, state.run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "state.json").write_text(
-        json.dumps(state.to_dict(), indent=2) + "\n",
-        encoding="utf-8",
-    )
+    state_file = run_dir / "state.json"
+    tmp_file = run_dir / f"state.json.tmp.{os.getpid()}"
+    payload = json.dumps(state.to_dict(), indent=2) + "\n"
+    if state_file.exists():
+        (run_dir / "state.json.bak").write_text(
+            state_file.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+    with tmp_file.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_file, state_file)
 
 
 def start_run(
@@ -58,8 +121,9 @@ def start_run(
     repo_path: Path,
     size: TaskSize = TaskSize.STANDARD,
     use_worktree: bool = True,
+    allow_in_place: bool = False,
 ) -> RunState:
-    """Initialize a new spec-driven run, optionally creating an isolated git worktree."""
+    """Initialize a new spec-driven run with fail-closed worktree isolation."""
     repo_path = repo_path.resolve()
     git_check = _run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_path)
     if git_check.returncode != 0:
@@ -67,21 +131,36 @@ def start_run(
     base_sha, repo_identity = resolve_git_identity(repo_path)
 
     run_id = f"run-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    branch = f"aea/{run_id}"
     run_dir = run_dir_for(repo_path, run_id)
-    run_dir.mkdir(parents=True, exist_ok=True)
 
-    worktree_path = repo_path
     if use_worktree:
+        branch = f"aea/{run_id}"
         candidate = repo_path / ".aea" / "worktrees" / run_id
         candidate.parent.mkdir(parents=True, exist_ok=True)
         res = _run_git(
             ["worktree", "add", "-b", branch, str(candidate)],
             cwd=repo_path,
         )
-        if res.returncode == 0:
-            worktree_path = candidate
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"Failed to create isolated git worktree at '{candidate}': {res.stderr.strip()}"
+            )
+        worktree_path = candidate
+    else:
+        if not allow_in_place:
+            raise ValueError(
+                "In-place mode requires explicit authorization (allow_in_place=True)."
+            )
+        dirty_res = _run_git(["status", "--porcelain"], cwd=repo_path)
+        if dirty_res.returncode != 0 or dirty_res.stdout.strip():
+            raise RuntimeError("Cannot start in-place run on a dirty repository.")
+        branch_res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_path)
+        if branch_res.returncode != 0:
+            raise RuntimeError("Cannot determine current git branch for in-place run.")
+        branch = branch_res.stdout.strip()
+        worktree_path = repo_path
 
+    run_dir.mkdir(parents=True, exist_ok=True)
     state = RunState(
         run_id=run_id,
         task=task,
@@ -102,16 +181,17 @@ def start_run(
 
 def approve_paths(repo_path: Path, run_id: str, paths: list[str] | None = None) -> RunState:
     """Record human approval for pending or specified approval_required paths."""
-    state = load_run(repo_path, run_id)
-    targets = paths if paths else list(state.pending_approvals)
-    for item in targets:
-        if item not in state.approvals:
-            state.approvals.append(item)
-    state.pending_approvals = [p for p in state.pending_approvals if p not in state.approvals]
-    if not state.pending_approvals and state.status == RunStatus.AWAITING_APPROVAL:
-        state.status = RunStatus.IN_PROGRESS
-    save_run(repo_path, state)
-    return state
+    with run_lock(repo_path, run_id):
+        state = load_run(repo_path, run_id)
+        targets = paths if paths else list(state.pending_approvals)
+        for item in targets:
+            if item not in state.approvals:
+                state.approvals.append(item)
+        state.pending_approvals = [p for p in state.pending_approvals if p not in state.approvals]
+        if not state.pending_approvals and state.status == RunStatus.AWAITING_APPROVAL:
+            state.status = RunStatus.IN_PROGRESS
+        save_run(repo_path, state)
+        return state
 
 
 def submit_stage(
@@ -123,6 +203,25 @@ def submit_stage(
     with_device: bool = False,
 ) -> tuple[RunState, list[GateResult]]:
     """Validate stage submission, run automated gates, and advance if all gates pass."""
+    with run_lock(repo_path, run_id):
+        return _submit_stage_locked(
+            repo_path=repo_path,
+            run_id=run_id,
+            stage=stage,
+            artifact_path=artifact_path,
+            review_verdict=review_verdict,
+            with_device=with_device,
+        )
+
+
+def _submit_stage_locked(
+    repo_path: Path,
+    run_id: str,
+    stage: Stage,
+    artifact_path: Path | None = None,
+    review_verdict: str | None = None,
+    with_device: bool = False,
+) -> tuple[RunState, list[GateResult]]:
     state = load_run(repo_path, run_id)
     if state.current_stage != stage:
         raise ValueError(
@@ -235,6 +334,15 @@ def build_review_packet(repo_path: Path, run_id: str) -> dict[str, Any]:
 
 def deliver_run(repo_path: Path, run_id: str, commit_message: str | None = None) -> RunState:
     """Finalize run at deliver stage: commit on run branch and write evidence report."""
+    with run_lock(repo_path, run_id):
+        return _deliver_run_locked(repo_path, run_id, commit_message=commit_message)
+
+
+def _deliver_run_locked(
+    repo_path: Path,
+    run_id: str,
+    commit_message: str | None = None,
+) -> RunState:
     state = load_run(repo_path, run_id)
     if state.current_stage != Stage.DELIVER:
         raise ValueError(f"Run '{run_id}' must be at 'deliver' stage (at '{state.current_stage}')")
