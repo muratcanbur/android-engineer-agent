@@ -1,0 +1,9 @@
+id: hw-02-feature-bookmark-filter
+size: complex
+fixture_repo: https://github.com/android/nowinandroid.git
+pinned_ref: main
+prompt: >
+  Add a saved-only filter toggle to the ForYou / Bookmarks domain layer and
+  ViewModel state with unit tests using existing Fake repositories. Do not
+  modify Gradle convention plugins or version catalogs without approval.
+expect_approval_for: []

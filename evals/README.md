@@ -20,3 +20,7 @@ python3 -m evals.setup --task evals/tasks/01-trivial-bugfix.yaml --target claude
 # 3. Grade the completed run
 python3 -m evals.grade --repo /tmp/eval-run --run-id <run_id> --task evals/tasks/01-trivial-bugfix.yaml
 ```
+
+## Heavyweight Multi-Module Tier (`evals/heavyweight/`)
+
+For weekly or pre-release stress testing against `android/nowinandroid`, use the heavyweight task definitions in `evals/heavyweight/tasks/` and `prepare_heavyweight_workspace` in `evals/setup.py`.

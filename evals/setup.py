@@ -55,6 +55,51 @@ def prepare_eval_workspace(
     }
 
 
+def prepare_heavyweight_workspace(
+    task_path: Path,
+    target: str,
+    output_dir: Path | None = None,
+) -> dict[str, str]:
+    """Clone a pinned external Android repository (e.g. nowinandroid) and install aea."""
+    task_data = yaml.safe_load(task_path.read_text(encoding="utf-8"))
+    repo_url = task_data.get("fixture_repo")
+    pinned_ref = task_data.get("pinned_ref", "main")
+    if not repo_url:
+        raise ValueError(f"Task '{task_path}' does not specify 'fixture_repo'.")
+
+    dest = (
+        output_dir.resolve()
+        if output_dir is not None
+        else Path(tempfile.mkdtemp(prefix=f"aea-hw-{task_data['id']}-{target}-"))
+    )
+    if dest.exists() and any(dest.iterdir()):
+        raise FileExistsError(f"Output directory is not empty: {dest}")
+
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "--branch", str(pinned_ref), str(repo_url), str(dest)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(["git", "config", "user.email", "eval@aea.local"], cwd=dest, check=True)
+    subprocess.run(["git", "config", "user.name", "AEA Eval"], cwd=dest, check=True)
+
+    install_suite(target=target, scope="project", project_dir=dest)
+    subprocess.run(["git", "add", "-A"], cwd=dest, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", f"heavyweight baseline ({target})"],
+        cwd=dest,
+        check=True,
+        capture_output=True,
+    )
+    return {
+        "task_id": str(task_data["id"]),
+        "target": target,
+        "repo_path": str(dest),
+        "prompt": str(task_data["prompt"]).strip(),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare an isolated eval workspace.")
     parser.add_argument("--task", type=Path, required=True)

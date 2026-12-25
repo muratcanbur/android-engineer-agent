@@ -1,0 +1,9 @@
+id: hw-01-module-onboarding
+size: standard
+fixture_repo: https://github.com/android/nowinandroid.git
+pinned_ref: main
+prompt: >
+  Run the explore stage on Now in Android using aea-explorer and produce
+  explore.md mapping all feature modules, core modules, DI setup, and
+  testing conventions (Fake vs Hilt test modules).
+expect_approval_for: []

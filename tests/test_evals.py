@@ -8,7 +8,7 @@ from aea.models import Stage, TaskSize
 from aea.workflow import approve_paths, deliver_run, run_dir_for, start_run, submit_stage
 from evals.grade import grade_run
 from evals.run import run_eval_suite
-from evals.setup import prepare_eval_workspace
+from evals.setup import prepare_eval_workspace, prepare_heavyweight_workspace
 
 
 def test_eval_setup_and_grade_pass(tmp_path: Path) -> None:
@@ -177,3 +177,27 @@ def test_cross_platform_eval_runner_and_scorecard(tmp_path: Path) -> None:
     assert md_path.exists()
     assert json_path.exists()
     assert "01-trivial-bugfix" in md_path.read_text(encoding="utf-8")
+
+
+def test_heavyweight_workspace_setup(tmp_path: Path) -> None:
+    import subprocess
+
+    upstream = tmp_path / "upstream-nia"
+    upstream.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=upstream, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "u@example.com"], cwd=upstream, check=True)
+    subprocess.run(["git", "config", "user.name", "Upstream"], cwd=upstream, check=True)
+    (upstream / "settings.gradle.kts").write_text('rootProject.name = "NIA"\n', encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=upstream, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=upstream, check=True, capture_output=True)
+
+    task_yaml = tmp_path / "hw-task.yaml"
+    task_yaml.write_text(
+        f"id: hw-test\nfixture_repo: {upstream}\npinned_ref: main\nprompt: Explore modules\n",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "hw-ws"
+    info = prepare_heavyweight_workspace(task_yaml, target="antigravity", output_dir=dest)
+    assert info["task_id"] == "hw-test"
+    assert (dest / "GEMINI.md").exists()
+    assert (dest / "settings.gradle.kts").exists()

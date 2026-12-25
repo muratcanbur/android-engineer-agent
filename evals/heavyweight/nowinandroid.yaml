@@ -1,0 +1,6 @@
+name: nowinandroid
+repo_url: https://github.com/android/nowinandroid.git
+pinned_ref: main
+description: >
+  Multi-module Jetpack Compose + Hilt + Clean Architecture reference app
+  used for pre-release heavyweight stress testing of aea-explorer and gradle_gate.
