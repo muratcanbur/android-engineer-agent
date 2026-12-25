@@ -9,17 +9,20 @@ on:
 jobs:
   python-and-export:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
 
-      - name: Set up Python
-        run: uv python install 3.12
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
 
-      - name: Install dependencies
-        run: uv sync --extra dev
+      - name: Install locked dependencies
+        run: uv sync --extra dev --frozen
 
       - name: Lint with ruff
         run: uv run ruff check .
@@ -27,5 +30,9 @@ jobs:
       - name: Run pytest
         run: uv run pytest -v
 
-      - name: Smoke-test multi-platform export
-        run: uv run python -m aea export --target all --output dist
+      - name: Smoke-test wheel install and export
+        run: |
+          uv build --wheel --out-dir /tmp/aea-wheel
+          python3 -m venv /tmp/aea-venv
+          /tmp/aea-venv/bin/pip install --quiet /tmp/aea-wheel/*.whl
+          cd /tmp && /tmp/aea-venv/bin/aea export --target all --output /tmp/aea-dist
