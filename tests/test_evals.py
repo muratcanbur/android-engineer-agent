@@ -105,6 +105,8 @@ def test_eval_grade_applies_hidden_grader_patch(tmp_path: Path) -> None:
 
     state, _ = submit_stage(workspace, state.run_id, Stage.UNDERSTAND)
     state, _ = submit_stage(workspace, state.run_id, Stage.IMPLEMENT)
+    approve_paths(workspace, state.run_id)
+    state, _ = submit_stage(workspace, state.run_id, Stage.IMPLEMENT)
     state, _ = submit_stage(workspace, state.run_id, Stage.VERIFY)
     review_md = run_dir_for(workspace, state.run_id) / "review.md"
     review_md.write_text("Verdict: approve\n", encoding="utf-8")

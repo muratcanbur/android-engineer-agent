@@ -11,6 +11,7 @@ from typing import Any
 
 from aea.gates import run_gates_for_stage
 from aea.models import GateResult, RunState, RunStatus, Stage, TaskSize, stages_for_size
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolve_git_identity
 
 
 def _now_iso() -> str:
@@ -60,6 +61,11 @@ def start_run(
 ) -> RunState:
     """Initialize a new spec-driven run, optionally creating an isolated git worktree."""
     repo_path = repo_path.resolve()
+    git_check = _run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_path)
+    if git_check.returncode != 0:
+        raise SnapshotError(f"Cannot start run: '{repo_path}' is not a valid git repository.")
+    base_sha, repo_identity = resolve_git_identity(repo_path)
+
     run_id = f"run-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     branch = f"aea/{run_id}"
     run_dir = run_dir_for(repo_path, run_id)
@@ -67,16 +73,14 @@ def start_run(
 
     worktree_path = repo_path
     if use_worktree:
-        git_check = _run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_path)
-        if git_check.returncode == 0:
-            candidate = repo_path / ".aea" / "worktrees" / run_id
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            res = _run_git(
-                ["worktree", "add", "-b", branch, str(candidate)],
-                cwd=repo_path,
-            )
-            if res.returncode == 0:
-                worktree_path = candidate
+        candidate = repo_path / ".aea" / "worktrees" / run_id
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        res = _run_git(
+            ["worktree", "add", "-b", branch, str(candidate)],
+            cwd=repo_path,
+        )
+        if res.returncode == 0:
+            worktree_path = candidate
 
     state = RunState(
         run_id=run_id,
@@ -86,6 +90,8 @@ def start_run(
         branch=branch,
         size=size,
         current_stage=Stage.UNDERSTAND,
+        base_sha=base_sha,
+        repo_identity=repo_identity,
         status=RunStatus.IN_PROGRESS,
         created_at=_now_iso(),
         updated_at=_now_iso(),
@@ -133,6 +139,14 @@ def submit_stage(
     if stage == Stage.REVIEW and review_verdict is not None:
         state.review_verdict = review_verdict.lower()
 
+    snapshot: ChangeSnapshot | None = None
+    if stage in (Stage.IMPLEMENT, Stage.VERIFY, Stage.REVIEW):
+        snapshot = capture_snapshot(
+            Path(state.worktree_path),
+            base_sha=state.base_sha,
+            repo_identity=state.repo_identity,
+        )
+
     results = run_gates_for_stage(
         stage=stage,
         worktree_path=Path(state.worktree_path),
@@ -140,6 +154,8 @@ def submit_stage(
         approvals=state.approvals,
         artifacts=state.artifacts,
         with_device=with_device,
+        snapshot=snapshot,
+        trusted_repo_path=repo_path,
     )
     state.gate_history[stage.value] = [r.to_dict() for r in results]
 
@@ -182,8 +198,11 @@ def build_review_packet(repo_path: Path, run_id: str) -> dict[str, Any]:
     """Assemble the independent review packet (diff, spec, conventions, gate evidence)."""
     state = load_run(repo_path, run_id)
     worktree = Path(state.worktree_path)
-    diff_res = _run_git(["diff", "HEAD"], cwd=worktree)
-    status_res = _run_git(["status", "--short"], cwd=worktree)
+    snapshot = capture_snapshot(
+        worktree,
+        base_sha=state.base_sha,
+        repo_identity=state.repo_identity,
+    )
 
     spec_text = ""
     if "spec" in state.artifacts and Path(state.artifacts["spec"]).exists():
@@ -200,9 +219,14 @@ def build_review_packet(repo_path: Path, run_id: str) -> dict[str, Any]:
         "task": state.task,
         "size": state.size.value,
         "branch": state.branch,
+        "base_sha": snapshot.base_sha,
+        "repo_identity": snapshot.repo_identity,
+        "candidate_hash": snapshot.candidate_hash,
         "worktree_path": state.worktree_path,
-        "changed_files": status_res.stdout.strip().splitlines(),
-        "diff": diff_res.stdout,
+        "changed_files": list(snapshot.changed_files),
+        "deleted_files": list(snapshot.deleted_files),
+        "renamed_files": [list(pair) for pair in snapshot.renamed_files],
+        "diff": snapshot.diff_text,
         "spec": spec_text,
         "conventions": conventions,
         "gate_history": state.gate_history,

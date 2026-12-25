@@ -100,6 +100,8 @@ class RunState:
     branch: str
     size: TaskSize
     current_stage: Stage
+    base_sha: str = ""
+    repo_identity: str = ""
     status: RunStatus = RunStatus.IN_PROGRESS
     completed_stages: list[str] = field(default_factory=list)
     approvals: list[str] = field(default_factory=list)
@@ -127,6 +129,8 @@ class RunState:
             branch=data["branch"],
             size=TaskSize(data["size"]),
             current_stage=Stage(data["current_stage"]),
+            base_sha=data.get("base_sha", ""),
+            repo_identity=data.get("repo_identity", ""),
             status=RunStatus(data.get("status", RunStatus.IN_PROGRESS.value)),
             completed_stages=list(data.get("completed_stages", [])),
             approvals=list(data.get("approvals", [])),

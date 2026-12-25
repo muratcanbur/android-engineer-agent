@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from aea.models import Finding, GateResult
+from aea.snapshot import ChangeSnapshot
 
 _WEAKENING_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -39,10 +40,15 @@ def discover_convention_files(worktree_path: Path) -> list[str]:
 def run_conventions_gate(
     worktree_path: Path,
     diff_text: str | None = None,
+    snapshot: ChangeSnapshot | None = None,
 ) -> GateResult:
     """Verify conventions discovery and ensure no check-weakening patterns were added."""
     convention_files = discover_convention_files(worktree_path)
-    if diff_text is None:
+    if diff_text is not None:
+        effective_diff = diff_text
+    elif snapshot is not None:
+        effective_diff = snapshot.diff_text
+    else:
         res = subprocess.run(
             ["git", "diff", "-U0", "HEAD"],
             cwd=worktree_path,
@@ -50,11 +56,11 @@ def run_conventions_gate(
             text=True,
             check=False,
         )
-        diff_text = res.stdout if res.returncode == 0 else ""
+        effective_diff = res.stdout if res.returncode == 0 else ""
 
     findings: list[Finding] = []
     current_file: str | None = None
-    for raw in diff_text.splitlines():
+    for raw in effective_diff.splitlines():
         if raw.startswith("+++ b/"):
             current_file = raw[6:]
         elif raw.startswith("+") and not raw.startswith("+++"):
@@ -77,7 +83,10 @@ def run_conventions_gate(
             status="failed",
             summary=f"Conventions gate failed: {len(findings)} check-weakening pattern(s) found.",
             findings=findings,
-            evidence={"convention_files": convention_files},
+            evidence={
+                "convention_files": convention_files,
+                "candidate_hash": snapshot.candidate_hash if snapshot else None,
+            },
         )
 
     return GateResult(
@@ -87,5 +96,8 @@ def run_conventions_gate(
         summary=(
             f"Conventions gate passed ({len(convention_files)} convention file(s) discovered)."
         ),
-        evidence={"convention_files": convention_files},
+        evidence={
+            "convention_files": convention_files,
+            "candidate_hash": snapshot.candidate_hash if snapshot else None,
+        },
     )

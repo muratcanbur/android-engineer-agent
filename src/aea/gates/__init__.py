@@ -10,6 +10,7 @@ from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
 from aea.models import GateResult, Stage
+from aea.snapshot import ChangeSnapshot
 
 
 def run_gates_for_stage(
@@ -19,6 +20,8 @@ def run_gates_for_stage(
     approvals: list[str] | None = None,
     artifacts: dict[str, str] | None = None,
     with_device: bool = False,
+    snapshot: ChangeSnapshot | None = None,
+    trusted_repo_path: Path | None = None,
 ) -> list[GateResult]:
     """Run the gates required for a given workflow stage."""
     approvals = approvals or []
@@ -36,23 +39,38 @@ def run_gates_for_stage(
 
     if stage == Stage.IMPLEMENT:
         return [
-            run_authority_gate(worktree_path, approvals=approvals),
-            run_security_gate(worktree_path),
-            run_conventions_gate(worktree_path),
+            run_authority_gate(
+                worktree_path,
+                approvals=approvals,
+                snapshot=snapshot,
+                trusted_repo_path=trusted_repo_path,
+            ),
+            run_security_gate(worktree_path, snapshot=snapshot),
+            run_conventions_gate(worktree_path, snapshot=snapshot),
         ]
 
     if stage == Stage.VERIFY:
         return [
-            run_authority_gate(worktree_path, approvals=approvals),
-            run_security_gate(worktree_path),
-            run_conventions_gate(worktree_path),
+            run_authority_gate(
+                worktree_path,
+                approvals=approvals,
+                snapshot=snapshot,
+                trusted_repo_path=trusted_repo_path,
+            ),
+            run_security_gate(worktree_path, snapshot=snapshot),
+            run_conventions_gate(worktree_path, snapshot=snapshot),
             run_gradle_gate(worktree_path, with_device=with_device),
             run_spec_gate(worktree_path, run_dir=run_dir, artifacts=artifacts),
         ]
 
     if stage == Stage.REVIEW:
         return [
-            run_authority_gate(worktree_path, approvals=approvals),
+            run_authority_gate(
+                worktree_path,
+                approvals=approvals,
+                snapshot=snapshot,
+                trusted_repo_path=trusted_repo_path,
+            ),
         ]
 
     return []
@@ -64,12 +82,19 @@ def run_all_gates(
     approvals: list[str] | None = None,
     artifacts: dict[str, str] | None = None,
     with_device: bool = False,
+    snapshot: ChangeSnapshot | None = None,
+    trusted_repo_path: Path | None = None,
 ) -> list[GateResult]:
     """Run the full verification gate suite."""
     return [
-        run_authority_gate(worktree_path, approvals=approvals or []),
-        run_security_gate(worktree_path),
-        run_conventions_gate(worktree_path),
+        run_authority_gate(
+            worktree_path,
+            approvals=approvals or [],
+            snapshot=snapshot,
+            trusted_repo_path=trusted_repo_path,
+        ),
+        run_security_gate(worktree_path, snapshot=snapshot),
+        run_conventions_gate(worktree_path, snapshot=snapshot),
         run_gradle_gate(worktree_path, with_device=with_device),
         run_spec_gate(worktree_path, run_dir=run_dir, artifacts=artifacts or {}),
     ]

@@ -5,11 +5,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from aea.gates.authority_gate import run_authority_gate
+from aea.gates.authority_gate import (
+    DEFAULT_POLICY,
+    classify_path,
+    run_authority_gate,
+)
 from aea.gates.conventions_gate import run_conventions_gate
 from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
+from aea.models import AuthorityDecision
 
 
 def test_authority_gate_allows_kotlin_sources(tmp_path: Path) -> None:
@@ -100,3 +105,42 @@ def test_gradle_gate_skips_when_no_gradlew(tmp_path: Path) -> None:
     res = run_gradle_gate(tmp_path)
     assert res.passed
     assert res.status == "skipped"
+
+
+def test_authority_default_deny_and_protected_paths(tmp_path: Path) -> None:
+    # Unknown paths and unknown dotfiles require approval (default-deny)
+    assert classify_path("scripts/deploy.sh", DEFAULT_POLICY) == AuthorityDecision.APPROVAL_REQUIRED
+    assert classify_path(".mystery", DEFAULT_POLICY) == AuthorityDecision.APPROVAL_REQUIRED
+
+    # Path escapes and absolute paths are forbidden
+    assert classify_path("../secret.txt", DEFAULT_POLICY) == AuthorityDecision.FORBIDDEN
+    assert classify_path("/etc/passwd", DEFAULT_POLICY) == AuthorityDecision.FORBIDDEN
+
+    # Root credential files and policy files are forbidden
+    for cred in ("google-services.json", "local.properties", ".env", "keystore.properties"):
+        assert classify_path(cred, DEFAULT_POLICY) == AuthorityDecision.FORBIDDEN
+    assert classify_path(".aea/authority.yaml", DEFAULT_POLICY) == AuthorityDecision.FORBIDDEN
+
+    # CI, wrappers, and AGENTS.md require approval
+    for protected in (".github/workflows/ci.yml", "gradlew", "AGENTS.md"):
+        assert classify_path(protected, DEFAULT_POLICY) == AuthorityDecision.APPROVAL_REQUIRED
+
+
+def test_authority_invalid_policy_fails_closed(tmp_path: Path) -> None:
+    (tmp_path / ".aea").mkdir()
+    (tmp_path / ".aea" / "authority.yaml").write_text("not: [valid: yaml", encoding="utf-8")
+    res = run_authority_gate(tmp_path, changed_files=["app/src/main/kotlin/Main.kt"])
+    assert not res.passed
+    assert res.status == "failed"
+
+
+def test_authority_ignores_modified_candidate_policy(tmp_path: Path) -> None:
+    # Candidate modifies .aea/authority.yaml to allow everything -> must still be forbidden!
+    (tmp_path / ".aea").mkdir()
+    (tmp_path / ".aea" / "authority.yaml").write_text(
+        "forbidden: []\napproval_required: []\nallowed: ['**/*']\n",
+        encoding="utf-8",
+    )
+    res = run_authority_gate(tmp_path, changed_files=[".aea/authority.yaml"])
+    assert not res.passed
+    assert res.status == "failed"

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from aea.models import Finding, GateResult
+from aea.snapshot import ChangeSnapshot
 
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -73,9 +74,15 @@ def _added_lines_by_file(worktree_path: Path) -> dict[str, list[tuple[int, str]]
 def run_security_gate(
     worktree_path: Path,
     added_lines: dict[str, list[tuple[int, str]]] | None = None,
+    snapshot: ChangeSnapshot | None = None,
 ) -> GateResult:
-    """Scan added lines in git diff for Android security anti-patterns."""
-    by_file = added_lines if added_lines is not None else _added_lines_by_file(worktree_path)
+    """Scan added lines in git diff or canonical snapshot for security anti-patterns."""
+    if added_lines is not None:
+        by_file = added_lines
+    elif snapshot is not None:
+        by_file = {k: list(v) for k, v in snapshot.added_lines.items()}
+    else:
+        by_file = _added_lines_by_file(worktree_path)
     findings: list[Finding] = []
 
     for rel_file, lines in by_file.items():
@@ -110,7 +117,11 @@ def run_security_gate(
             status="failed",
             summary=f"Security scan found {len(errors)} blocking issue(s).",
             findings=findings,
-            evidence={"files_scanned": len(by_file), "error_count": len(errors)},
+            evidence={
+                "files_scanned": len(by_file),
+                "error_count": len(errors),
+                "candidate_hash": snapshot.candidate_hash if snapshot else None,
+            },
         )
 
     return GateResult(
@@ -121,5 +132,9 @@ def run_security_gate(
             f"Security scan passed ({len(by_file)} file(s) scanned, {len(findings)} warning(s))."
         ),
         findings=findings,
-        evidence={"files_scanned": len(by_file), "warning_count": len(findings)},
+        evidence={
+            "files_scanned": len(by_file),
+            "warning_count": len(findings),
+            "candidate_hash": snapshot.candidate_hash if snapshot else None,
+        },
     )

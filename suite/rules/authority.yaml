@@ -1,12 +1,23 @@
-# Canonical authority policy for Android Engineer Agent.
-# Paths are matched relative to the repository/worktree root.
+# Canonical default-deny authority policy for Android Engineer Agent.
+# Evaluation order: forbidden > approval_required > allowed > default-deny (approval_required).
 
 forbidden:
   - "*.jks"
   - "*.keystore"
+  - "*.p12"
+  - "*.pem"
+  - "*.key"
+  - "keystore.properties"
   - "**/keystore.properties"
-  - "**/*.p12"
+  - "local.properties"
+  - "google-services.json"
+  - "**/google-services.json"
+  - "GoogleService-Info.plist"
+  - ".env"
+  - ".env.*"
   - ".git/**"
+  - ".aea/authority.yaml"
+  - "suite/rules/authority.yaml"
 
 approval_required:
   - "gradle/libs.versions.toml"
@@ -17,13 +28,25 @@ approval_required:
   - "settings.gradle"
   - "settings.gradle.kts"
   - "gradle.properties"
+  - "gradlew"
+  - "gradlew.bat"
+  - "gradle/wrapper/**"
   - "**/AndroidManifest.xml"
   - "AndroidManifest.xml"
-  - ".github/workflows/**"
+  - ".github/**"
+  - ".agents/**"
+  - ".claude/**"
+  - ".codex/**"
+  - "AGENTS.md"
+  - "CLAUDE.md"
+  - "GEMINI.md"
 
 allowed:
-  - "**/src/**"
-  - "src/**"
+  - "**/src/**/*.kt"
+  - "src/**/*.kt"
+  - "**/src/**/*.java"
+  - "src/**/*.java"
   - "**/res/**"
+  - "res/**"
   - "*.md"
   - "**/*.md"
