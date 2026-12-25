@@ -109,7 +109,10 @@ class RunState:
     pending_approvals: list[str] = field(default_factory=list)
     gate_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     artifacts: dict[str, str] = field(default_factory=dict)
+    verified_candidate_hash: str = ""
+    implementer_id: str = ""
     review_verdict: str | None = None
+    review_record: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -139,7 +142,10 @@ class RunState:
             pending_approvals=list(data.get("pending_approvals", [])),
             gate_history=dict(data.get("gate_history", {})),
             artifacts=dict(data.get("artifacts", {})),
+            verified_candidate_hash=data.get("verified_candidate_hash", ""),
+            implementer_id=data.get("implementer_id", ""),
             review_verdict=data.get("review_verdict"),
+            review_record=dict(data.get("review_record", {})),
             created_at=data.get("created_at", ""),
             updated_at=data.get("updated_at", ""),
         )

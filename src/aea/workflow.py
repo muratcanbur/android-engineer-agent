@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from aea.gates import run_gates_for_stage
-from aea.gates.authority_gate import classify_path, load_authority_policy
+from aea.gates.authority_gate import classify_path, load_authority_policy, run_authority_gate
 from aea.models import (
     AuthorityDecision,
     GateResult,
@@ -279,6 +279,9 @@ def submit_stage(
     artifact_path: Path | None = None,
     review_verdict: str | None = None,
     with_device: bool = False,
+    implementer_id: str = "aea-implementer",
+    reviewer: str = "aea-reviewer",
+    review_context: str = "independent",
 ) -> tuple[RunState, list[GateResult]]:
     """Validate stage submission, run automated gates, and advance if all gates pass."""
     with run_lock(repo_path, run_id):
@@ -289,6 +292,9 @@ def submit_stage(
             artifact_path=artifact_path,
             review_verdict=review_verdict,
             with_device=with_device,
+            implementer_id=implementer_id,
+            reviewer=reviewer,
+            review_context=review_context,
         )
 
 
@@ -375,6 +381,9 @@ def _submit_stage_locked(
     artifact_path: Path | None = None,
     review_verdict: str | None = None,
     with_device: bool = False,
+    implementer_id: str = "aea-implementer",
+    reviewer: str = "aea-reviewer",
+    review_context: str = "independent",
 ) -> tuple[RunState, list[GateResult]]:
     state = load_run(repo_path, run_id)
     if stage == Stage.DELIVER:
@@ -389,8 +398,18 @@ def _submit_stage_locked(
     if artifact_path is not None:
         state.artifacts[stage.value] = str(artifact_path.resolve())
 
-    if stage == Stage.REVIEW and review_verdict is not None:
-        state.review_verdict = review_verdict.lower()
+    if stage == Stage.IMPLEMENT:
+        state.implementer_id = implementer_id.strip() or "aea-implementer"
+
+    if stage == Stage.REVIEW:
+        if not reviewer or not reviewer.strip():
+            raise ValueError("Reviewer identity is required.")
+        if state.implementer_id and reviewer.strip() == state.implementer_id:
+            raise PermissionError(
+                f"Implementer '{state.implementer_id}' cannot self-certify review."
+            )
+        if review_verdict is not None:
+            state.review_verdict = review_verdict.lower()
 
     snapshot: ChangeSnapshot | None = None
     if stage in (Stage.IMPLEMENT, Stage.VERIFY, Stage.REVIEW):
@@ -424,10 +443,12 @@ def _submit_stage_locked(
         save_run(repo_path, state)
         return state, results
 
-    # Rework transition on rejected review
+    # Rework transition on rejected review or stale candidate at review
     if stage == Stage.REVIEW and state.review_verdict == "request_changes":
         state.current_stage = Stage.IMPLEMENT
         state.review_verdict = None
+        state.review_record = {}
+        state.verified_candidate_hash = ""
         state.artifacts.pop("verify", None)
         for s in (Stage.IMPLEMENT.value, Stage.VERIFY.value, Stage.REVIEW.value):
             if s in state.completed_stages:
@@ -435,6 +456,23 @@ def _submit_stage_locked(
         state.status = RunStatus.IN_PROGRESS
         save_run(repo_path, state)
         return state, results
+
+    if (
+        stage == Stage.REVIEW
+        and snapshot is not None
+        and snapshot.candidate_hash != state.verified_candidate_hash
+    ):
+        state.current_stage = Stage.VERIFY
+        state.review_verdict = None
+        state.review_record = {}
+        state.verified_candidate_hash = ""
+        if Stage.VERIFY.value in state.completed_stages:
+            state.completed_stages.remove(Stage.VERIFY.value)
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise ValueError(
+            "Candidate changed after verify; stale verification cannot be reviewed."
+        )
 
     all_passed = all(r.passed for r in results)
     if stage == Stage.REVIEW and state.review_verdict != "approve":
@@ -444,6 +482,18 @@ def _submit_stage_locked(
         state.status = RunStatus.BLOCKED
         save_run(repo_path, state)
         return state, results
+
+    if stage == Stage.VERIFY and snapshot is not None:
+        state.verified_candidate_hash = snapshot.candidate_hash
+
+    if stage == Stage.REVIEW and snapshot is not None and state.review_verdict == "approve":
+        state.review_record = {
+            "reviewer": reviewer.strip(),
+            "context": review_context.strip() or "independent",
+            "verdict": "approve",
+            "candidate_hash": snapshot.candidate_hash,
+            "reviewed_at": _now_iso(),
+        }
 
     state.status = RunStatus.IN_PROGRESS
     if stage.value not in state.completed_stages:
@@ -513,15 +563,57 @@ def _deliver_run_locked(
     state = load_run(repo_path, run_id)
     if state.current_stage != Stage.DELIVER:
         raise ValueError(f"Run '{run_id}' must be at 'deliver' stage (at '{state.current_stage}')")
-    if state.review_verdict != "approve":
-        raise ValueError("Cannot deliver without an 'approve' review verdict.")
+    if state.review_verdict != "approve" or state.review_record.get("verdict") != "approve":
+        raise ValueError("Cannot deliver without an 'approve' review record.")
 
     worktree = Path(state.worktree_path)
-    status_res = _run_git(["status", "--porcelain"], cwd=worktree)
-    if status_res.stdout.strip():
-        _run_git(["add", "-A"], cwd=worktree)
-        msg = commit_message or f"aea({state.run_id}): {state.task[:60]}"
-        _run_git(["commit", "-m", msg], cwd=worktree)
+    snapshot = capture_snapshot(
+        worktree,
+        base_sha=state.base_sha,
+        repo_identity=state.repo_identity,
+    )
+    if snapshot.candidate_hash != state.verified_candidate_hash:
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise ValueError("Candidate changed after verification; delivery blocked.")
+    if snapshot.candidate_hash != state.review_record.get("candidate_hash"):
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise ValueError("Candidate changed after review; delivery blocked.")
+
+    auth_res = run_authority_gate(
+        worktree,
+        approvals=_valid_approved_paths(state, snapshot),
+        snapshot=snapshot,
+        trusted_repo_path=repo_path,
+    )
+    if not auth_res.passed:
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise ValueError(f"Pre-commit authority check failed: {auth_res.summary}")
+
+    if snapshot.changed_files:
+        add_res = _run_git(["add", "--", *snapshot.changed_files], cwd=worktree)
+        if add_res.returncode != 0:
+            state.status = RunStatus.BLOCKED
+            save_run(repo_path, state)
+            raise RuntimeError(f"git add failed: {add_res.stderr.strip()}")
+
+        staged_res = _run_git(["diff", "--cached", "--name-only"], cwd=worktree)
+        if staged_res.returncode == 0 and staged_res.stdout.strip():
+            msg = commit_message or f"aea({state.run_id}): {state.task[:60]}"
+            commit_res = _run_git(["commit", "-m", msg], cwd=worktree)
+            if commit_res.returncode != 0:
+                state.status = RunStatus.BLOCKED
+                save_run(repo_path, state)
+                raise RuntimeError(f"git commit failed: {commit_res.stderr.strip()}")
+
+    head_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=worktree)
+    branch_now = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree)
+    if head_sha.returncode != 0 or branch_now.stdout.strip() != state.branch:
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise RuntimeError("Delivery post-check failed: branch or HEAD verification failed.")
 
     report_path = run_dir_for(repo_path, run_id) / "report.md"
     lines = [
@@ -529,7 +621,11 @@ def _deliver_run_locked(
         "",
         f"- **Task**: {state.task}",
         f"- **Branch**: `{state.branch}`",
+        f"- **Commit**: `{head_sha.stdout.strip()}`",
+        f"- **Candidate Hash**: `{snapshot.candidate_hash}`",
         f"- **Size**: `{state.size.value}`",
+        f"- **Reviewer**: `{state.review_record.get('reviewer')}` "
+        f"({state.review_record.get('context')})",
         f"- **Review Verdict**: `{state.review_verdict}`",
         "",
         "## Completed Stages",
