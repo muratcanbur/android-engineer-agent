@@ -83,7 +83,7 @@ def test_approval_required_pauses_and_resumes(tmp_path: Path) -> None:
     assert "gradle/libs.versions.toml" in state.pending_approvals
     assert any(r.status == "approval_required" for r in results)
 
-    state = approve_paths(tmp_path, state.run_id)
+    state = approve_paths(tmp_path, state.run_id, operator="murat", trusted_operator=True)
     assert state.status == RunStatus.IN_PROGRESS
 
     state, _ = submit_stage(tmp_path, state.run_id, Stage.IMPLEMENT)

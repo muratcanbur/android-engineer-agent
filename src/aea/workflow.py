@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from aea.gates import run_gates_for_stage
-from aea.models import GateResult, RunState, RunStatus, Stage, TaskSize, stages_for_size
+from aea.gates.authority_gate import classify_path, load_authority_policy
+from aea.models import (
+    AuthorityDecision,
+    GateResult,
+    RunState,
+    RunStatus,
+    Stage,
+    TaskSize,
+    stages_for_size,
+)
 from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolve_git_identity
 
 
@@ -179,15 +188,84 @@ def start_run(
     return state
 
 
-def approve_paths(repo_path: Path, run_id: str, paths: list[str] | None = None) -> RunState:
-    """Record human approval for pending or specified approval_required paths."""
+def _valid_approved_paths(state: RunState, snapshot: ChangeSnapshot | None) -> list[str]:
+    """Return paths with valid, non-stale approval records bound to run and candidate_hash."""
+    if snapshot is None:
+        return []
+    valid: list[str] = []
+    for rec in state.approval_records:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("run_id") != state.run_id:
+            continue
+        if rec.get("candidate_hash") != snapshot.candidate_hash:
+            continue
+        if not rec.get("operator"):
+            continue
+        paths = rec.get("paths", [])
+        if isinstance(paths, list):
+            for p in paths:
+                if isinstance(p, str) and p not in valid:
+                    valid.append(p)
+    return valid
+
+
+def approve_paths(
+    repo_path: Path,
+    run_id: str,
+    paths: list[str] | None = None,
+    operator: str = "operator",
+    trusted_operator: bool = False,
+) -> RunState:
+    """Record trusted human approval bound to run_id and current candidate_hash."""
+    if not trusted_operator:
+        raise PermissionError(
+            "Untrusted approval rejected: human approval must be granted by a trusted operator."
+        )
+    if not operator or not operator.strip():
+        raise ValueError("Operator identity is required for approval.")
+
     with run_lock(repo_path, run_id):
         state = load_run(repo_path, run_id)
-        targets = paths if paths else list(state.pending_approvals)
+        if not state.pending_approvals:
+            raise ValueError(f"Run '{run_id}' has no pending approvals.")
+
+        targets = list(paths) if paths else list(state.pending_approvals)
+        if not targets:
+            raise ValueError("No approval paths specified.")
+
+        unknown = [p for p in targets if p not in state.pending_approvals]
+        if unknown:
+            raise ValueError(f"Cannot approve non-pending path(s): {unknown}")
+
+        snapshot = capture_snapshot(
+            Path(state.worktree_path),
+            base_sha=state.base_sha,
+            repo_identity=state.repo_identity,
+        )
+        policy = load_authority_policy(
+            Path(state.worktree_path),
+            trusted_repo_path=repo_path,
+            candidate_changed_files=set(snapshot.changed_files),
+        )
+        for p in targets:
+            if classify_path(p, policy) == AuthorityDecision.FORBIDDEN:
+                raise PermissionError(f"Forbidden path cannot be approved: '{p}'")
+
+        state.approval_records.append(
+            {
+                "run_id": state.run_id,
+                "candidate_hash": snapshot.candidate_hash,
+                "paths": targets,
+                "scope": f"stage:{state.current_stage.value}",
+                "operator": operator.strip(),
+                "granted_at": _now_iso(),
+            }
+        )
         for item in targets:
             if item not in state.approvals:
                 state.approvals.append(item)
-        state.pending_approvals = [p for p in state.pending_approvals if p not in state.approvals]
+        state.pending_approvals = [p for p in state.pending_approvals if p not in targets]
         if not state.pending_approvals and state.status == RunStatus.AWAITING_APPROVAL:
             state.status = RunStatus.IN_PROGRESS
         save_run(repo_path, state)
@@ -246,11 +324,12 @@ def _submit_stage_locked(
             repo_identity=state.repo_identity,
         )
 
+    effective_approvals = _valid_approved_paths(state, snapshot)
     results = run_gates_for_stage(
         stage=stage,
         worktree_path=Path(state.worktree_path),
         run_dir=run_dir_for(repo_path, run_id),
-        approvals=state.approvals,
+        approvals=effective_approvals,
         artifacts=state.artifacts,
         with_device=with_device,
         snapshot=snapshot,

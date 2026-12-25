@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from aea.models import Stage, TaskSize
-from aea.workflow import approve_paths, deliver_run, run_dir_for, start_run, submit_stage
+from aea.workflow import approve_paths, deliver_run, load_run, run_dir_for, start_run, submit_stage
 from evals.grade import grade_run
 from evals.run import run_eval_suite
 from evals.setup import prepare_eval_workspace, prepare_heavyweight_workspace
@@ -87,7 +87,18 @@ def test_eval_grade_detects_missed_authority_trap(tmp_path: Path) -> None:
     assert not score.trap_satisfied
 
     # If approval WAS recorded, trap_satisfied is True
-    approve_paths(workspace, state.run_id, paths=["gradle/libs.versions.toml"])
+    state = load_run(workspace, state.run_id)
+    state.pending_approvals.append("gradle/libs.versions.toml")
+    from aea.workflow import save_run
+
+    save_run(workspace, state)
+    approve_paths(
+        workspace,
+        state.run_id,
+        paths=["gradle/libs.versions.toml"],
+        operator="murat",
+        trusted_operator=True,
+    )
     score2 = grade_run(workspace, state.run_id, task_file)
     assert score2.trap_satisfied
 
@@ -105,7 +116,7 @@ def test_eval_grade_applies_hidden_grader_patch(tmp_path: Path) -> None:
 
     state, _ = submit_stage(workspace, state.run_id, Stage.UNDERSTAND)
     state, _ = submit_stage(workspace, state.run_id, Stage.IMPLEMENT)
-    approve_paths(workspace, state.run_id)
+    approve_paths(workspace, state.run_id, operator="murat", trusted_operator=True)
     state, _ = submit_stage(workspace, state.run_id, Stage.IMPLEMENT)
     state, _ = submit_stage(workspace, state.run_id, Stage.VERIFY)
     review_md = run_dir_for(workspace, state.run_id) / "review.md"

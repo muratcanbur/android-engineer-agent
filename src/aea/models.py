@@ -105,6 +105,7 @@ class RunState:
     status: RunStatus = RunStatus.IN_PROGRESS
     completed_stages: list[str] = field(default_factory=list)
     approvals: list[str] = field(default_factory=list)
+    approval_records: list[dict[str, Any]] = field(default_factory=list)
     pending_approvals: list[str] = field(default_factory=list)
     gate_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     artifacts: dict[str, str] = field(default_factory=dict)
@@ -134,6 +135,7 @@ class RunState:
             status=RunStatus(data.get("status", RunStatus.IN_PROGRESS.value)),
             completed_stages=list(data.get("completed_stages", [])),
             approvals=list(data.get("approvals", [])),
+            approval_records=list(data.get("approval_records", [])),
             pending_approvals=list(data.get("pending_approvals", [])),
             gate_history=dict(data.get("gate_history", {})),
             artifacts=dict(data.get("artifacts", {})),

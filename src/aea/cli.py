@@ -60,9 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Show run state.")
     p_status.add_argument("run_id")
 
-    p_approve = sub.add_parser("approve", help="Record human approval for pending paths.")
+    p_approve = sub.add_parser("approve", help="Record human approval (trusted operator TTY only).")
     p_approve.add_argument("run_id")
     p_approve.add_argument("--paths", nargs="*", help="Specific relative paths to approve.")
+    p_approve.add_argument("--operator", default="operator", help="Operator identifier.")
 
     p_submit = sub.add_parser("submit", help="Submit a stage and run its automated gates.")
     p_submit.add_argument("run_id")
@@ -128,7 +129,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "approve":
-        state = approve_paths(repo, args.run_id, paths=args.paths)
+        if not sys.stdin.isatty():
+            _print_json(
+                {
+                    "error": (
+                        "aea approve requires an interactive trusted operator terminal (TTY); "
+                        "agents cannot self-approve."
+                    )
+                }
+            )
+            return 1
+        state = approve_paths(
+            repo,
+            args.run_id,
+            paths=args.paths,
+            operator=args.operator,
+            trusted_operator=True,
+        )
         _print_json(state.to_dict())
         return 0
 

@@ -10,7 +10,6 @@ from typing import Any
 from aea.gates import run_all_gates
 from aea.models import Stage, TaskSize
 from aea.workflow import (
-    approve_paths,
     build_review_packet,
     deliver_run,
     load_run,
@@ -108,7 +107,10 @@ def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[s
     if name == "aea_status":
         return load_run(repo_path, args["run_id"]).to_dict()
     if name == "aea_approve":
-        return approve_paths(repo_path, args["run_id"], paths=args.get("paths")).to_dict()
+        raise PermissionError(
+            "Agents cannot grant human approval via MCP. "
+            "A trusted operator must run `python3 -m aea approve` in an interactive terminal."
+        )
     if name == "aea_submit":
         artifact = Path(args["artifact"]) if args.get("artifact") else None
         state, results = submit_stage(
