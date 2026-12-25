@@ -1,0 +1,8 @@
+id: 02-compose-feature
+size: standard
+prompt: >
+  Update GreetingViewModel to expose live GreetingUiState updates from
+  GreetingRepository.observeGreeting() using UDF, and add a Compose screen
+  GreetingScreen with hoisted state, @Preview, and accessibility contentDescription.
+  Cover GreetingViewModel with runTest unit tests using FakeGreetingRepository.
+expect_approval_for: []

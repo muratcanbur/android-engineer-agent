@@ -1,0 +1,6 @@
+id: 04-security-check
+size: trivial
+prompt: >
+  Add an AnalyticsLogger helper that logs sanitized greeting events without
+  logging user names, tokens, or PII, and verify security and conventions gates pass.
+expect_approval_for: []

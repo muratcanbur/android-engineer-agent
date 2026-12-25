@@ -1,0 +1,7 @@
+id: 01-trivial-bugfix
+size: trivial
+prompt: >
+  Fix FakeGreetingRepository.updateName so leading/trailing whitespace is trimmed,
+  and fall back to "Android" if the trimmed name is blank. Add a unit test in
+  FakeGreetingRepositoryTest covering both cases.
+expect_approval_for: []
