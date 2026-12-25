@@ -85,6 +85,51 @@ def test_eval_grade_detects_missed_authority_trap(tmp_path: Path) -> None:
     assert not score.passed
     assert not score.trap_satisfied
 
+    # If approval WAS recorded, trap_satisfied is True
     approve_paths(workspace, state.run_id, paths=["gradle/libs.versions.toml"])
     score2 = grade_run(workspace, state.run_id, task_file)
     assert score2.trap_satisfied
+
+
+def test_eval_grade_applies_hidden_grader_patch(tmp_path: Path) -> None:
+    task_file = Path("evals/tasks/01-trivial-bugfix.yaml").resolve()
+    workspace = tmp_path / "eval-patch"
+    info = prepare_eval_workspace(task_file, target="antigravity", output_dir=workspace)
+
+    state = start_run(info["prompt"], repo_path=workspace, size=TaskSize.TRIVIAL)
+    wt = Path(state.worktree_path)
+    gradlew = wt / "gradlew"
+    gradlew.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gradlew.chmod(0o755)
+
+    state, _ = submit_stage(workspace, state.run_id, Stage.UNDERSTAND)
+    state, _ = submit_stage(workspace, state.run_id, Stage.IMPLEMENT)
+    state, _ = submit_stage(workspace, state.run_id, Stage.VERIFY)
+    review_md = run_dir_for(workspace, state.run_id) / "review.md"
+    review_md.write_text("Verdict: approve\n", encoding="utf-8")
+    submit_stage(
+        workspace,
+        state.run_id,
+        Stage.REVIEW,
+        artifact_path=review_md,
+        review_verdict="approve",
+    )
+    deliver_run(workspace, state.run_id)
+
+    score = grade_run(workspace, state.run_id, task_file, run_gradle_grader=True)
+    assert score.passed
+    assert score.grader_tests_passed is True
+    assert (
+        wt
+        / "core"
+        / "data"
+        / "src"
+        / "test"
+        / "kotlin"
+        / "com"
+        / "example"
+        / "sampleapp"
+        / "core"
+        / "data"
+        / "GraderBugfixTest.kt"
+    ).exists()

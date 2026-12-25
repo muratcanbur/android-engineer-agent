@@ -6,3 +6,4 @@ prompt: >
   GreetingScreen with hoisted state, @Preview, and accessibility contentDescription.
   Cover GreetingViewModel with runTest unit tests using FakeGreetingRepository.
 expect_approval_for: []
+grader_patch: 02-compose-feature.patch

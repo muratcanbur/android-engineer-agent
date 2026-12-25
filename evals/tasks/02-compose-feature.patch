@@ -1,0 +1,23 @@
+diff --git a/app/src/test/kotlin/com/example/sampleapp/ui/GraderViewModelTest.kt b/app/src/test/kotlin/com/example/sampleapp/ui/GraderViewModelTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/kotlin/com/example/sampleapp/ui/GraderViewModelTest.kt
+@@ -0,0 +1,18 @@
++package com.example.sampleapp.ui
++
++import com.example.sampleapp.core.data.FakeGreetingRepository
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class GraderViewModelTest {
++    @Test
++    fun `uiState reflects repository updates`() = runTest {
++        val repo = FakeGreetingRepository("Compose")
++        val vm = GreetingViewModel(repo)
++        assertEquals("Hello, Compose", vm.uiState.value.title)
++
++        repo.updateName("Kotlin")
++        assertEquals("Hello, Kotlin", vm.uiState.value.title)
++    }
++}
