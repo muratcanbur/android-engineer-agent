@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from aea.paths import is_within_root
 
 _INCLUDE_CALL_RE = re.compile(r"\binclude\s*\(([^)]*)\)|\binclude\s+([^\n;]+)")
 _STRING_LIT_RE = re.compile(r"""["'](:[^"']+|[^"':][^"']*)["']""")
@@ -55,6 +61,8 @@ class ModuleGraphReport:
     cycles: list[list[str]] = field(default_factory=list)
     uncertainties: list[str] = field(default_factory=list)
     unsupported_reasons: list[str] = field(default_factory=list)
+    discovery_mode: str = "static_fallback"
+    incomplete: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,7 +76,18 @@ class ModuleGraphReport:
             "cycles": self.cycles,
             "uncertainties": self.uncertainties,
             "unsupported_reasons": self.unsupported_reasons,
+            "discovery_mode": self.discovery_mode,
+            "incomplete": self.incomplete,
         }
+
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+
+
+def _strip_comments(text: str) -> str:
+    text = _BLOCK_COMMENT_RE.sub("", text)
+    return _LINE_COMMENT_RE.sub("", text)
 
 
 def _safe_read(path: Path) -> str:
@@ -96,8 +115,9 @@ def _discover_included_modules(root: Path, uncertainties: list[str]) -> list[str
     for name in ("settings.gradle.kts", "settings.gradle"):
         settings_path = root / name
         if settings_path.exists():
-            text = _safe_read(settings_path)
-            if "forEach" in text or "fileTree" in text or "walk(" in text:
+            raw_text = _safe_read(settings_path)
+            text = _strip_comments(raw_text)
+            if "forEach" in raw_text or "fileTree" in raw_text or "walk(" in raw_text:
                 uncertainties.append(
                     f"Dynamic module inclusion detected in {name}; "
                     "static module list may be incomplete."
@@ -106,7 +126,7 @@ def _discover_included_modules(root: Path, uncertainties: list[str]) -> list[str
             for match in _INCLUDE_CALL_RE.finditer(text):
                 arg_text = match.group(1) or match.group(2) or ""
                 for lit in _STRING_LIT_RE.findall(arg_text):
-                    if lit.startswith("//") or lit.startswith("http"):
+                    if lit.startswith("//") or lit.startswith("http") or "$" in lit:
                         continue
                     modules.add(_normalize_module_path(lit))
             if modules:
@@ -146,10 +166,11 @@ def _parse_dependencies(
     uncertainties: list[str],
     mod_path: str,
 ) -> list[str]:
+    cleaned = _strip_comments(build_text)
     deps: set[str] = set()
-    for m in _PROJECT_DEP_RE.finditer(build_text):
+    for m in _PROJECT_DEP_RE.finditer(cleaned):
         deps.add(_normalize_module_path(m.group(1)))
-    for m in _TYPE_SAFE_DEP_RE.finditer(build_text):
+    for m in _TYPE_SAFE_DEP_RE.finditer(cleaned):
         # Convert projects.core.data -> :core:data (or kebab-case)
         parts = m.group(1).split(".")
         candidate = ":" + ":".join(parts)
@@ -279,14 +300,195 @@ def _detect_cycles(edges: dict[str, list[str]]) -> list[list[str]]:
     return cycles
 
 
-def discover_module_graph(project_root: Path) -> ModuleGraphReport:
-    """Discover Gradle modules, dependencies, variants, flavors, and build logic statically."""
+_GRADLE_INIT_SCRIPT = """
+gradle.projectsEvaluated {
+    if (gradle.parent != null) { return }
+    def payload = []
+    def rootDirPath = rootProject.projectDir.toPath().toAbsolutePath().normalize()
+    rootProject.allprojects.each { p ->
+        def pPath = p.projectDir.toPath().toAbsolutePath().normalize()
+        def relDir = rootDirPath.relativize(pPath).toString().replace('\\\\', '/')
+        if (relDir == '') { relDir = '.' }
+
+        def kind = 'unknown'
+        if (p.plugins.hasPlugin('com.android.application')) {
+            kind = 'android_app'
+        } else if (p.plugins.hasPlugin('com.android.library')) {
+            kind = 'android_lib'
+        } else if (p.plugins.hasPlugin('com.android.test')) {
+            kind = 'android_test'
+        } else if (
+            p.plugins.hasPlugin('org.jetbrains.kotlin.jvm')
+            || p.plugins.hasPlugin('java-library')
+            || p.plugins.hasPlugin('java')
+        ) {
+            kind = 'jvm_lib'
+        }
+
+        def deps = new LinkedHashSet<String>()
+        p.configurations.each { cfg ->
+            cfg.dependencies.withType(org.gradle.api.artifacts.ProjectDependency).each { pd ->
+                def dp = pd.hasProperty('dependencyProject') ? pd.dependencyProject.path : pd.path
+                if (dp && dp != p.path) { deps.add(dp) }
+            }
+        }
+
+        def buildTypes = []
+        def flavors = [:]
+        def androidExt = p.extensions.findByName('android')
+        if (androidExt != null) {
+            try {
+                androidExt.buildTypes.each { bt -> buildTypes.add(bt.name) }
+            } catch (Throwable ignored) {}
+            try {
+                androidExt.productFlavors.each { pf ->
+                    def dim = pf.dimension ?: 'default'
+                    if (!flavors.containsKey(dim)) { flavors[dim] = [] }
+                    flavors[dim].add(pf.name)
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        def taskNames = p.tasks.names.collect { it.toString() }.sort()
+        payload.add([
+            path: p.path,
+            directory: relDir,
+            kind: kind,
+            dependencies: deps.toList().sort(),
+            build_types: buildTypes.sort(),
+            flavors: flavors,
+            tasks: taskNames,
+        ])
+    }
+    println('__AEA_GRAPH_START__')
+    println(groovy.json.JsonOutput.toJson(payload))
+    println('__AEA_GRAPH_END__')
+}
+""".strip()
+
+
+def _select_gradle_executable(
+    root: Path,
+    *,
+    allow_system_gradle: bool,
+    approvals: list[str] | None,
+    trusted_repo_path: Path | None,
+) -> tuple[str | None, str | None]:
+    gradlew = root / "gradlew"
+    if gradlew.is_file():
+        if not is_within_root(gradlew, root):
+            return None, "Gradle wrapper resolves outside project root; live query blocked."
+        git_check = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if git_check.returncode == 0:
+            from aea.gates.authority_gate import run_authority_gate
+
+            auth_res = run_authority_gate(
+                root,
+                approvals=approvals,
+                trusted_repo_path=trusted_repo_path,
+            )
+            if not auth_res.passed:
+                return (
+                    None,
+                    f"Gradle wrapper unapproved ({auth_res.summary}); "
+                    "falling back to incomplete static discovery.",
+                )
+        return str(gradlew), None
+    if allow_system_gradle:
+        sys_gradle = shutil.which("gradle")
+        if sys_gradle:
+            return sys_gradle, None
+    return None, "No ./gradlew wrapper available for live Gradle project query."
+
+
+def _query_gradle_graph(
+    root: Path,
+    executable: str,
+    timeout_seconds: int = 120,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".gradle",
+        prefix="aea-graph-",
+        encoding="utf-8",
+        delete=True,
+    ) as tmp:
+        tmp.write(_GRADLE_INIT_SCRIPT)
+        tmp.flush()
+        try:
+            res = subprocess.run(
+                [executable, "--init-script", tmp.name, "help", "--no-daemon", "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Live Gradle query failed ({exc}); falling back to static discovery."
+
+    if res.returncode != 0:
+        return None, f"Live Gradle query exited {res.returncode}; falling back to static discovery."
+
+    out = res.stdout
+    start_marker = "__AEA_GRAPH_START__"
+    end_marker = "__AEA_GRAPH_END__"
+    if start_marker not in out or end_marker not in out:
+        return None, "Live Gradle query produced no graph output; falling back to static discovery."
+
+    raw_json = out.rsplit(start_marker, 1)[1].split(end_marker, 1)[0].strip()
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        return (
+            None,
+            f"Invalid JSON from live Gradle query ({exc}); falling back to static discovery.",
+        )
+    if not isinstance(parsed, list):
+        return None, "Unexpected Gradle graph payload; falling back to static discovery."
+    return parsed, None
+
+
+def _compute_variants(
+    build_types: list[str],
+    flavors: dict[str, list[str]],
+) -> list[str]:
+    if not build_types:
+        return []
+    combos: list[str] = [""]
+    for dim in sorted(flavors):
+        next_combos: list[str] = []
+        for prefix in combos:
+            for fl in sorted(flavors[dim]):
+                cap_fl = fl if not prefix else fl[0].upper() + fl[1:]
+                next_combos.append(f"{prefix}{cap_fl}")
+        combos = next_combos
+    variants: list[str] = []
+    for prefix in combos:
+        for bt in sorted(build_types):
+            cap_bt = bt if not prefix else bt[0].upper() + bt[1:]
+            variants.append(f"{prefix}{cap_bt}")
+    return variants
+
+
+def discover_module_graph(
+    project_root: Path,
+    *,
+    query_gradle: bool = True,
+    allow_system_gradle: bool = False,
+    approvals: list[str] | None = None,
+    trusted_repo_path: Path | None = None,
+) -> ModuleGraphReport:
+    """Discover Gradle modules, dependencies, variants, and tasks (live or static fallback)."""
     root = project_root.resolve()
     uncertainties: list[str] = []
     unsupported: list[str] = []
-
-    included = _discover_included_modules(root, uncertainties)
-    known_set = set(included)
 
     build_logic_dirs: list[str] = []
     convention_plugins: set[str] = set()
@@ -308,9 +510,99 @@ def discover_module_graph(project_root: Path) -> ModuleGraphReport:
         except tomllib.TOMLDecodeError as exc:
             uncertainties.append(f"Invalid TOML in gradle/libs.versions.toml: {exc}")
 
-    modules: list[ModuleInfo] = []
-    edges: dict[str, list[str]] = {}
-    reverse_edges: dict[str, list[str]] = {m: [] for m in included}
+    if query_gradle:
+        exe, exe_err = _select_gradle_executable(
+            root,
+            allow_system_gradle=allow_system_gradle,
+            approvals=approvals,
+            trusted_repo_path=trusted_repo_path,
+        )
+        if exe_err:
+            uncertainties.append(exe_err)
+        elif exe is not None:
+            live_projects, query_err = _query_gradle_graph(root, exe)
+            if query_err:
+                uncertainties.append(query_err)
+            elif live_projects is not None:
+                modules: list[ModuleInfo] = []
+                edges: dict[str, list[str]] = {}
+                reverse_edges: dict[str, list[str]] = {}
+                non_root_exists = any(p.get("path") != ":" for p in live_projects)
+                for entry in live_projects:
+                    mod_path = str(entry.get("path", ":"))
+                    if non_root_exists and mod_path == ":" and entry.get("kind") == "unknown":
+                        continue
+                    rel_dir = str(entry.get("directory", "."))
+                    kind = str(entry.get("kind", "unknown"))
+                    deps = sorted(str(d) for d in entry.get("dependencies", []) if d)
+                    build_types = sorted(str(b) for b in entry.get("build_types", []))
+                    raw_flavors = entry.get("flavors", {}) or {}
+                    flavors = {
+                        str(k): sorted(str(v) for v in vals)
+                        for k, vals in sorted(raw_flavors.items())
+                    }
+                    variants = _compute_variants(build_types, flavors)
+                    tasks = [str(t) for t in entry.get("tasks", [])]
+                    mod_dir = _module_dir(root, mod_path)
+                    src_dir = mod_dir / "src"
+                    source_sets = (
+                        sorted(p.name for p in src_dir.iterdir() if p.is_dir())
+                        if src_dir.is_dir()
+                        else []
+                    )
+                    build_text = ""
+                    for bf_name in ("build.gradle.kts", "build.gradle"):
+                        if (mod_dir / bf_name).exists():
+                            build_text = _safe_read(mod_dir / bf_name)
+                            break
+                    mod_conventions = sorted(
+                        {
+                            m.group(1)
+                            for m in _CONVENTION_PLUGIN_RE.finditer(build_text)
+                            if not m.group(1).startswith(("com.android.", "org.jetbrains.kotlin."))
+                        }
+                    )
+                    edges[mod_path] = deps
+                    reverse_edges.setdefault(mod_path, [])
+                    for dep in deps:
+                        reverse_edges.setdefault(dep, []).append(mod_path)
+                    modules.append(
+                        ModuleInfo(
+                            path=mod_path,
+                            directory=rel_dir,
+                            kind=kind,
+                            dependencies=deps,
+                            build_types=build_types,
+                            flavors=flavors,
+                            variants=variants,
+                            source_sets=source_sets,
+                            tasks=tasks,
+                            convention_plugins=mod_conventions,
+                        )
+                    )
+                for k in reverse_edges:
+                    reverse_edges[k] = sorted(set(reverse_edges[k]))
+                return ModuleGraphReport(
+                    project_root=str(root),
+                    modules=sorted(modules, key=lambda m: m.path),
+                    edges=edges,
+                    reverse_edges=reverse_edges,
+                    build_logic_dirs=sorted(build_logic_dirs),
+                    convention_plugins=sorted(convention_plugins),
+                    version_catalogs=version_catalogs,
+                    cycles=_detect_cycles(edges),
+                    uncertainties=sorted(set(uncertainties)),
+                    unsupported_reasons=sorted(set(unsupported)),
+                    discovery_mode="gradle_live",
+                    incomplete=False,
+                )
+
+    included = _discover_included_modules(root, uncertainties)
+    known_set = set(included)
+
+    modules = []
+    edges = {}
+    reverse_edges = {m: [] for m in included}
 
     for mod_path in included:
         mod_dir = _module_dir(root, mod_path)
@@ -358,6 +650,11 @@ def discover_module_graph(project_root: Path) -> ModuleGraphReport:
                 if not m.group(1).startswith(("com.android.", "org.jetbrains.kotlin."))
             }
         )
+        if kind == "unknown" and mod_conventions:
+            uncertainties.append(
+                f"Module {mod_path} applies convention plugin(s) {mod_conventions} "
+                "whose type/tasks cannot be resolved statically."
+            )
 
         edges[mod_path] = deps
         for dep in deps:
@@ -382,6 +679,11 @@ def discover_module_graph(project_root: Path) -> ModuleGraphReport:
         reverse_edges[k] = sorted(set(reverse_edges[k]))
 
     cycles = _detect_cycles(edges)
+    is_incomplete = bool(
+        uncertainties
+        or unsupported
+        or any(m.kind == "unknown" for m in modules)
+    )
 
     return ModuleGraphReport(
         project_root=str(root),
@@ -394,4 +696,6 @@ def discover_module_graph(project_root: Path) -> ModuleGraphReport:
         cycles=cycles,
         uncertainties=sorted(set(uncertainties)),
         unsupported_reasons=sorted(set(unsupported)),
+        discovery_mode="static_fallback",
+        incomplete=is_incomplete,
     )

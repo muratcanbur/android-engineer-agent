@@ -127,6 +127,23 @@ def build_verification_plan(
     missing_or_unsupported: list[str] = []
     chosen_variants: set[str] = set()
 
+    if graph.incomplete and not target_modules:
+        msg = (
+            "Incomplete module discovery (static_fallback) resolved 0 modules; "
+            "approve/run Gradle to resolve dynamic includes."
+        )
+        if msg not in exemption_list:
+            missing_or_unsupported.append(msg)
+
+    for mod in target_modules:
+        if mod.kind == "unknown" or not mod.tasks:
+            msg = (
+                f"Module {mod.path} has unknown type or missing task inventory "
+                f"(discovery_mode={graph.discovery_mode})."
+            )
+            if msg not in exemption_list:
+                missing_or_unsupported.append(msg)
+
     timeout_base = 900 if risk_level == "complex" else 600
 
     for mod in target_modules:

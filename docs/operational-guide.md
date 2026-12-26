@@ -45,9 +45,10 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 | Project Type | Support | Notes |
 | :--- | :--- | :--- |
-| Single-module / Multi-module KTS | Full | Static module graph, variant & task planning |
+| Single-module / Multi-module KTS | Full | Live Gradle query (under trusted wrapper policy) or static graph, variant & task planning |
 | Legacy Groovy + Java/XML | Full | `compileSdkVersion`, `build.gradle`, XML layouts |
 | Flavored builds (`productFlavors`) | Full | Cartesian variant & task expansion |
+| Convention plugins / Dynamic includes | Live Gradle / Flagged | Resolved via live Gradle init-script query; static fallback is labeled `incomplete` and blocks unknown required tasks |
 | Native CMake / `androidComponents` | Partial / Flagged | Flagged in `uncertainties` / `unsupported_reasons` |
 
 ## 5. Evidence Interpretation, Recovery & Rollback
