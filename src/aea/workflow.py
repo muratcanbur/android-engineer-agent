@@ -493,6 +493,7 @@ def _submit_stage_locked(
             "context": review_context.strip() or "independent",
             "verdict": "approve",
             "candidate_hash": snapshot.candidate_hash,
+            "tree_sha": snapshot.tree_sha,
             "reviewed_at": _now_iso(),
         }
 
@@ -582,6 +583,16 @@ def _deliver_run_locked(
         save_run(repo_path, state)
         raise ValueError("Candidate changed after review; delivery blocked.")
 
+    for gate_stage in (Stage.VERIFY.value, Stage.REVIEW.value):
+        for gate_entry in state.gate_history.get(gate_stage, []):
+            gate_hash = gate_entry.get("evidence", {}).get("candidate_hash")
+            if gate_hash and gate_hash != snapshot.tree_sha:
+                state.status = RunStatus.BLOCKED
+                save_run(repo_path, state)
+                raise ValueError(
+                    f"Gate '{gate_entry.get('gate')}' candidate_hash mismatch; delivery blocked."
+                )
+
     auth_res = run_authority_gate(
         worktree,
         approvals=_valid_approved_paths(state, snapshot),
@@ -593,28 +604,53 @@ def _deliver_run_locked(
         save_run(repo_path, state)
         raise ValueError(f"Pre-commit authority check failed: {auth_res.summary}")
 
-    if snapshot.changed_files:
-        add_res = _run_git(["add", "--", *snapshot.changed_files], cwd=worktree)
-        if add_res.returncode != 0:
-            state.status = RunStatus.BLOCKED
-            save_run(repo_path, state)
-            raise RuntimeError(f"git add failed: {add_res.stderr.strip()}")
-
-        staged_res = _run_git(["diff", "--cached", "--name-only"], cwd=worktree)
-        if staged_res.returncode == 0 and staged_res.stdout.strip():
-            msg = commit_message or f"aea({state.run_id}): {state.task[:60]}"
-            commit_res = _run_git(["commit", "-m", msg], cwd=worktree)
-            if commit_res.returncode != 0:
-                state.status = RunStatus.BLOCKED
-                save_run(repo_path, state)
-                raise RuntimeError(f"git commit failed: {commit_res.stderr.strip()}")
-
-    head_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=worktree)
-    branch_now = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree)
-    if head_sha.returncode != 0 or branch_now.stdout.strip() != state.branch:
+    head_commit_res = _run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree)
+    head_tree_res = _run_git(["rev-parse", "--verify", "HEAD^{tree}"], cwd=worktree)
+    if head_commit_res.returncode != 0 or head_tree_res.returncode != 0:
         state.status = RunStatus.BLOCKED
         save_run(repo_path, state)
-        raise RuntimeError("Delivery post-check failed: branch or HEAD verification failed.")
+        raise RuntimeError("Delivery pre-check failed: cannot resolve HEAD commit or tree.")
+
+    head_commit_sha = head_commit_res.stdout.strip()
+    head_tree_sha = head_tree_res.stdout.strip()
+
+    if snapshot.tree_sha != head_tree_sha:
+        msg = commit_message or f"aea({state.run_id}): {state.task[:60]}"
+        commit_res = _run_git(
+            ["commit-tree", snapshot.tree_sha, "-p", head_commit_sha, "-m", msg],
+            cwd=worktree,
+        )
+        if commit_res.returncode != 0:
+            state.status = RunStatus.BLOCKED
+            save_run(repo_path, state)
+            raise RuntimeError(f"git commit-tree failed: {commit_res.stderr.strip()}")
+        new_commit_sha = commit_res.stdout.strip()
+        ref_res = _run_git(
+            ["update-ref", f"refs/heads/{state.branch}", new_commit_sha, head_commit_sha],
+            cwd=worktree,
+        )
+        if ref_res.returncode != 0:
+            state.status = RunStatus.BLOCKED
+            save_run(repo_path, state)
+            raise RuntimeError(f"git update-ref failed: {ref_res.stderr.strip()}")
+        _run_git(["reset", "--mixed", "--quiet", "HEAD"], cwd=worktree)
+
+    head_sha = _run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree)
+    head_tree = _run_git(["rev-parse", "--verify", "HEAD^{tree}"], cwd=worktree)
+    branch_now = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree)
+    if (
+        head_sha.returncode != 0
+        or head_tree.returncode != 0
+        or branch_now.stdout.strip() != state.branch
+        or head_tree.stdout.strip() != snapshot.tree_sha
+        or head_tree.stdout.strip() != state.verified_candidate_hash
+        or head_tree.stdout.strip() != state.review_record.get("candidate_hash")
+    ):
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise RuntimeError(
+            "Delivery post-check failed: branch or HEAD tree mismatch detected."
+        )
 
     report_path = run_dir_for(repo_path, run_id) / "report.md"
     lines = [
@@ -623,6 +659,7 @@ def _deliver_run_locked(
         f"- **Task**: {state.task}",
         f"- **Branch**: `{state.branch}`",
         f"- **Commit**: `{head_sha.stdout.strip()}`",
+        f"- **Tree SHA**: `{head_tree.stdout.strip()}`",
         f"- **Candidate Hash**: `{snapshot.candidate_hash}`",
         f"- **Size**: `{state.size.value}`",
         f"- **Reviewer**: `{state.review_record.get('reviewer')}` "

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
+import os
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,13 +25,15 @@ class ChangeSnapshot:
     untracked_files: tuple[str, ...]
     diff_text: str
     added_lines: dict[str, tuple[tuple[int, str], ...]] = field(default_factory=dict)
+    tree_sha: str = ""
     candidate_hash: str = ""
 
 
-def _git(args: list[str], cwd: Path) -> bytes:
+def _git(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> bytes:
     res = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=env,
         capture_output=True,
         check=False,
     )
@@ -74,6 +77,28 @@ def _is_internal_aea_path(rel_path: str) -> bool:
     return norm == ".aea" or norm.startswith(".aea/")
 
 
+def _build_canonical_tree(worktree_path: Path) -> str:
+    """Construct a canonical Git tree from the working tree via a fresh temporary index.
+
+    Ignores the worktree's .git/index (bypassing staged-only content and assume-unchanged),
+    preserves file modes and symlinks, and excludes internal .aea state.
+    """
+    with tempfile.TemporaryDirectory(prefix="aea-index-") as tmp_dir:
+        tmp_index = Path(tmp_dir) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(tmp_index)}
+        # Seed from HEAD if a commit exists so tracked files and deletions are accounted for
+        head_check = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            cwd=worktree_path,
+            capture_output=True,
+            check=False,
+        )
+        if head_check.returncode == 0:
+            _git(["read-tree", "HEAD"], cwd=worktree_path, env=env)
+        _git(["add", "-A", "--", ".", ":(exclude).aea"], cwd=worktree_path, env=env)
+        return _git(["write-tree"], cwd=worktree_path, env=env).decode().strip()
+
+
 def capture_snapshot(
     worktree_path: Path,
     base_sha: str,
@@ -82,7 +107,8 @@ def capture_snapshot(
     """Capture an immutable snapshot of all changes relative to base_sha.
 
     Covers committed, staged, unstaged, untracked, deleted, renamed,
-    dot-prefixed, and special/quoted filenames. Fails closed on any git error.
+    mode/symlink changes, dot-prefixed, and special/quoted filenames.
+    Fails closed on any git error.
     """
     if not base_sha:
         raise SnapshotError("Missing base_sha; cannot capture change snapshot.")
@@ -101,8 +127,14 @@ def capture_snapshot(
                 f"Repository identity mismatch: expected '{repo_identity}', got '{current_id}'."
             )
 
-    # 1. Tracked changes relative to base_sha (committed + staged + unstaged + deleted + renamed)
-    raw_status = _git(["diff", "-z", "--name-status", "-M", base_sha], cwd=worktree_path)
+    # 1. Construct canonical tree from working tree using a temporary index
+    tree_sha = _build_canonical_tree(worktree_path)
+
+    # 2. Diff base_sha against canonical tree (independent of real .git/index)
+    raw_status = _git(
+        ["diff-tree", "-r", "-z", "--name-status", "-M", base_sha, tree_sha],
+        cwd=worktree_path,
+    )
     tokens = [t.decode("utf-8", errors="surrogateescape") for t in raw_status.split(b"\x00") if t]
 
     changed: list[str] = []
@@ -131,7 +163,7 @@ def capture_snapshot(
             else:
                 changed.append(path)
 
-    # 2. Untracked files (including dotfiles, excluding .aea/ internal state)
+    # 3. Untracked files (including dotfiles, excluding .aea/ internal state)
     raw_untracked = _git(
         ["ls-files", "-z", "--others", "--exclude-standard"],
         cwd=worktree_path,
@@ -147,40 +179,10 @@ def capture_snapshot(
         if p not in changed:
             changed.append(p)
 
-    # 3. Unified diff of tracked files relative to base_sha
-    diff_bytes = _git(["diff", "--no-color", "-U0", base_sha], cwd=worktree_path)
+    # 4. Unified diff between base_sha and canonical tree
+    diff_bytes = _git(["diff", "--no-color", "-U0", base_sha, tree_sha], cwd=worktree_path)
     diff_text = diff_bytes.decode("utf-8", errors="replace")
     added_map = _parse_added_lines(diff_text)
-
-    # 4. Include untracked file contents in diff_text and added_map
-    extra_diff_parts: list[str] = []
-    for u_path in untracked:
-        full = worktree_path / u_path
-        if full.is_file():
-            raw_bytes = full.read_bytes()
-            text = raw_bytes.decode("utf-8", errors="replace")
-            lines = text.splitlines()
-            added_map[u_path] = [(idx + 1, ln) for idx, ln in enumerate(lines)]
-            extra_diff_parts.append(f"+++ b/{u_path}")
-            extra_diff_parts.extend(f"+{ln}" for ln in lines)
-
-    combined_diff = diff_text
-    if extra_diff_parts:
-        combined_diff = (diff_text + "\n" + "\n".join(extra_diff_parts)).strip()
-
-    # 5. Deterministic candidate hash across all consumers
-    hasher = hashlib.sha256()
-    hasher.update(base_sha.encode("utf-8"))
-    hasher.update(b"\x00")
-    for p in sorted(set(changed)):
-        hasher.update(p.encode("utf-8", errors="surrogateescape"))
-        hasher.update(b"\x00")
-        full = worktree_path / p
-        if p in deleted or not full.is_file():
-            hasher.update(b"<deleted>")
-        else:
-            hasher.update(hashlib.sha256(full.read_bytes()).digest())
-        hasher.update(b"\x00")
 
     frozen_added = {k: tuple(v) for k, v in added_map.items()}
     return ChangeSnapshot(
@@ -191,7 +193,8 @@ def capture_snapshot(
         deleted_files=tuple(sorted(set(deleted))),
         renamed_files=tuple(sorted(set(renamed))),
         untracked_files=tuple(sorted(set(untracked))),
-        diff_text=combined_diff,
+        diff_text=diff_text,
         added_lines=frozen_added,
-        candidate_hash=hasher.hexdigest(),
+        tree_sha=tree_sha,
+        candidate_hash=tree_sha,
     )
