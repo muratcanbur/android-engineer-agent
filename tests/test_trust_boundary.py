@@ -60,7 +60,8 @@ def test_enforced_mode_blocks_pty_forged_api_self_review_and_edited_state(
     wt = Path(state.worktree_path)
 
     submit_stage(tmp_path, state.run_id, Stage.UNDERSTAND)
-    (wt / "build.gradle.kts").write_text("// dep\n", encoding="utf-8")
+    (wt / "gradle").mkdir(parents=True, exist_ok=True)
+    (wt / "gradle" / "libs.versions.toml").write_text("[versions]\n", encoding="utf-8")
     state, _ = submit_stage(tmp_path, state.run_id, Stage.IMPLEMENT, implementer_id="agent-1")
     assert state.status == RunStatus.AWAITING_APPROVAL
 
@@ -80,7 +81,7 @@ def test_enforced_mode_blocks_pty_forged_api_self_review_and_edited_state(
         run_id=state.run_id,
         candidate_hash=snap.candidate_hash,
         policy_digest=state.policy_digest,
-        paths=["build.gradle.kts"],
+        paths=["gradle/libs.versions.toml"],
         operator="murat",
     )
     state = approve_paths(

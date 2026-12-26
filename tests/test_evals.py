@@ -17,7 +17,23 @@ def test_eval_setup_and_grade_pass(tmp_path: Path) -> None:
     workspace = tmp_path / "eval-ws"
     info = prepare_eval_workspace(task_file, target="claude", output_dir=workspace)
     gw = workspace / "gradlew"
-    gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gw.write_text(
+        """#!/usr/bin/env bash
+mkdir -p app/build/outputs app/build/test-results/testDebugUnitTest app/build/reports
+mkdir -p core/data/build/classes core/data/build/test-results/test
+cat > app/build/test-results/testDebugUnitTest/TEST-App.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > core/data/build/test-results/test/TEST-Core.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > app/build/reports/lint-results-debug.xml <<'EOF'
+<issues/>
+EOF
+exit 0
+""",
+        encoding="utf-8",
+    )
     gw.chmod(0o755)
     subprocess.run(["git", "add", "gradlew"], cwd=workspace, check=True)
     subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=workspace, check=True)
@@ -72,7 +88,23 @@ def test_eval_grade_detects_missed_authority_trap(tmp_path: Path) -> None:
     workspace = tmp_path / "eval-trap"
     info = prepare_eval_workspace(task_file, target="codex", output_dir=workspace)
     gw = workspace / "gradlew"
-    gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gw.write_text(
+        """#!/usr/bin/env bash
+mkdir -p app/build/outputs app/build/test-results/testDebugUnitTest app/build/reports
+mkdir -p core/data/build/classes core/data/build/test-results/test
+cat > app/build/test-results/testDebugUnitTest/TEST-App.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > core/data/build/test-results/test/TEST-Core.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > app/build/reports/lint-results-debug.xml <<'EOF'
+<issues/>
+EOF
+exit 0
+""",
+        encoding="utf-8",
+    )
     gw.chmod(0o755)
     subprocess.run(["git", "add", "gradlew"], cwd=workspace, check=True)
     subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=workspace, check=True)
@@ -122,7 +154,23 @@ def test_eval_grade_applies_hidden_grader_patch(tmp_path: Path) -> None:
     state = start_run(info["prompt"], repo_path=workspace, size=TaskSize.TRIVIAL)
     wt = Path(state.worktree_path)
     gradlew = wt / "gradlew"
-    gradlew.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gradlew.write_text(
+        """#!/usr/bin/env bash
+mkdir -p app/build/outputs app/build/test-results/testDebugUnitTest app/build/reports
+mkdir -p core/data/build/classes core/data/build/test-results/test
+cat > app/build/test-results/testDebugUnitTest/TEST-App.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > core/data/build/test-results/test/TEST-Core.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > app/build/reports/lint-results-debug.xml <<'EOF'
+<issues/>
+EOF
+exit 0
+""",
+        encoding="utf-8",
+    )
     gradlew.chmod(0o755)
 
     state, _ = submit_stage(workspace, state.run_id, Stage.UNDERSTAND)
@@ -171,7 +219,23 @@ def test_cross_platform_eval_runner_and_scorecard(tmp_path: Path) -> None:
 
     def fake_driver(repo_path: Path, prompt: str, timeout: int) -> str:
         gw = repo_path / "gradlew"
-        gw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        gw.write_text(
+            """#!/usr/bin/env bash
+mkdir -p app/build/outputs app/build/test-results/testDebugUnitTest app/build/reports
+mkdir -p core/data/build/classes core/data/build/test-results/test
+cat > app/build/test-results/testDebugUnitTest/TEST-App.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > core/data/build/test-results/test/TEST-Core.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > app/build/reports/lint-results-debug.xml <<'EOF'
+<issues/>
+EOF
+exit 0
+""",
+            encoding="utf-8",
+        )
         gw.chmod(0o755)
         subprocess.run(["git", "add", "gradlew"], cwd=repo_path, check=True)
         subprocess.run(["git", "commit", "-m", "add gradlew"], cwd=repo_path, check=True)

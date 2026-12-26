@@ -35,6 +35,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 - **Immutable Stage Artifacts**: Submitted stage artifacts (`spec`, `design`, `verify`, `review`, etc.) are bound by SHA-256 digest (and `candidate_hash` for verification/review); post-submission tampering invalidates downstream stages and requires rework from the modified stage.
 - **Diff-Independent Security Scanning**: Security scanning overrides `diff.noprefix` / `diff.mnemonicPrefix` / external diff drivers, parses hunks accurately including leading `++` lines, covers untracked and `-diff` files, scans newly delivered branch history via a unified secret scanner (`scanners.scan_line_for_secrets`), and fails closed on unscannable inputs without logging secret values.
 - **Fail-Closed Gate Execution**: `authority` and `security` gates always execute before `./gradlew`; any authority/security failure or unapproved wrapper modification blocks Gradle execution across both workflow stages and standalone gate invocations.
+- **Dynamic Planner-Wired Gradle Verification**: `gradle_gate` uses `discover_module_graph`, `analyze_change_impact`, and `build_verification_plan` to run affected JVM (`:module:test`) and Android variant/flavor tasks rather than hard-coded debug tasks, validating fresh non-empty JUnit and Lint reports.
 
 ## 3. CLI & MCP Reference
 
