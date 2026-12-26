@@ -1,5 +1,6 @@
 """Dynamic Android verification planning, structured evidence, scanners, and AC validation."""
 
+from aea.verification.ac_validator import validate_acceptance_evidence
 from aea.verification.device import (
     DeviceTarget,
     InstrumentedVerificationResult,
@@ -38,4 +39,5 @@ __all__ = [
     "run_instrumented_verification",
     "run_project_scanners",
     "select_device",
+    "validate_acceptance_evidence",
 ]
