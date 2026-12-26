@@ -2,6 +2,10 @@
 
 Deterministic benchmark suite for evaluating `aea` across **Antigravity**, **Claude Code**, and **Codex**.
 
+To find out whether the skills help an agent, use [the skills evaluation](skills_ab/README.md). The five
+tasks below test `aea` runs. They mostly state the solution in the prompt, so they are too easy for
+that question.
+
 ## Structure
 
 - `fixtures/sample-app/`: Fast 2-module Kotlin + Jetpack Compose + Clean Architecture fixture (`:app` + `:core:data`).

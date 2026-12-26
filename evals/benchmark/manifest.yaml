@@ -48,7 +48,8 @@ tasks:
     time_budget_seconds: 240
     token_budget: 30000
     prompt: >
-      Add an AnalyticsLogger helper in :core:data that logs sanitized greeting events
+      Add an AnalyticsLogger helper in :core:data with
+      formatGreetingEvent(name: String, token: String): String that formats sanitized greeting events
       without logging user names, tokens, or PII.
     acceptance_checks: [AC-1]
     hidden_regression_check: ../tasks/04-security-check.patch

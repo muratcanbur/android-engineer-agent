@@ -107,6 +107,7 @@ For stdio MCP integration in your runtime, register:
 - [Operational Guide & CLI/MCP Reference](docs/operational-guide.md) — Quickstart, trust model, approval boundaries, evidence statuses, and rollback.
 - [Runtime Compatibility Matrix](docs/runtime-compatibility.md) — Parity across Claude Code, Codex, and Antigravity, plus install/upgrade/uninstall lifecycle.
 - [Evaluation Harness](evals/README.md) & [Benchmark Scoring](evals/benchmark/SCORING.md) — 5-task Android benchmark suite with hidden checks and paired A/B runner.
+- [Skills Evaluation](evals/skills_ab/README.md) — Compares an agent with and without the skills.
 - [Changelog](CHANGELOG.md) — Release history.
 
 ## Verification & Readiness Status

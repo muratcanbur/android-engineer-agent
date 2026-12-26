@@ -2,7 +2,7 @@ diff --git a/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderSec
 new file mode 100644
 --- /dev/null
 +++ b/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderSecurityTest.kt
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,13 @@
 +package com.example.sampleapp.core.data
 +
 +import org.junit.Assert.assertFalse

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Skills evaluation**: `python -m evals.skills_ab` compares an agent with and without the skills on eight Android tasks with hidden tests. It spends money only with `--budget-usd`.
 - **`aea verify`**: Checks the current changes without a run and builds, tests and lints only the affected modules. Also available as the MCP tool `aea_verify`.
 - **Project settings**: `.aea/config.toml` sets the Gradle folder, preferred variants, extra tasks and a timeout.
 - **Security gate**: Warns about unencrypted traffic in XML and `http://` addresses in build files.
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run_project_scanners` and `run_instrumented_verification`, which nothing used. Their checks are now part of the gates.
 
 ### Fixed
+- **Benchmark**: The hidden test of task `04-security-check` could not be applied, and its prompt did not name the method that the test calls.
 - **Device tests**: `--with-device` was ignored for projects with a settings file, so the gate could pass without running them. They now run, or the result is `incomplete`. Device tests no longer start just because a device is connected.
 - **Approvals**: A suppression approved for `implement` no longer fails again in `verify`.
 - **Change impact**: Text files inside `src/` and `CMakeLists.txt` no longer count as documentation, and shared Gradle scripts affect every module.

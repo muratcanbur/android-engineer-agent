@@ -1,0 +1,9 @@
+id: retry-refresh
+category: coroutines
+prompt: >
+  Refreshing often fails on bad mobile connections. Make
+  OfflineFirstNotesRepository.refresh() try up to three times before it returns
+  RefreshResult.Failed: wait one second after the first failed attempt and two seconds after
+  the second. Do not try again when the server answered with a 4xx status.
+gradle_tasks: [":core:data:test"]
+hidden_tests: [com.example.fieldnotes.data.HiddenRetryTest]
