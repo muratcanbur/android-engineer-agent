@@ -183,6 +183,7 @@ def run_runtime_smoke_suite(runtime: str, tmp_dir: Path) -> RuntimeSmokeResult:
         repo_path=repo,
         size=TaskSize.TRIVIAL,
         use_worktree=True,
+        on_dirty_baseline="ignore",
     )
     understand_art = tmp_dir / f"understand-{runtime}.md"
     understand_art.write_text("# Understand\nTrivial smoke task.\n", encoding="utf-8")

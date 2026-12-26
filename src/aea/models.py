@@ -114,6 +114,8 @@ class RunState:
     policy_digest: str = ""
     trust_mode: str = "advisory"
     state_mac: str = ""
+    project_subpath: str = ""
+    baseline_warnings: list[str] = field(default_factory=list)
     implementer_id: str = ""
     review_verdict: str | None = None
     review_record: dict[str, Any] = field(default_factory=dict)
@@ -151,6 +153,8 @@ class RunState:
             policy_digest=data.get("policy_digest", ""),
             trust_mode=data.get("trust_mode", "advisory"),
             state_mac=data.get("state_mac", ""),
+            project_subpath=data.get("project_subpath", ""),
+            baseline_warnings=list(data.get("baseline_warnings", [])),
             implementer_id=data.get("implementer_id", ""),
             review_verdict=data.get("review_verdict"),
             review_record=dict(data.get("review_record", {})),

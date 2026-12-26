@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -33,6 +34,7 @@ from aea.models import (
     TaskSize,
     stages_for_size,
 )
+from aea.paths import is_internal_aea_path, is_within_root, normalize_rel_path
 from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolve_git_identity
 from aea.verification.evidence import redact_secrets, redact_structure
 
@@ -242,6 +244,10 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
             f"Worktree branch mismatch: expected '{state.branch}', "
             f"found '{branch_res.stdout.strip()}'."
         )
+    if state.project_subpath:
+        norm_sub = normalize_rel_path(state.project_subpath, allow_dot=True)
+        if norm_sub != "." and not is_within_root(wt / norm_sub, wt):
+            raise ValueError(f"Project subpath escape detected: {state.project_subpath}")
     return state
 
 
@@ -275,6 +281,33 @@ def save_run(repo_path: Path, state: RunState) -> None:
     os.replace(tmp_file, state_file)
 
 
+def _resolve_project_subpath(repo_path: Path, project_subpath: str | None) -> str:
+    if project_subpath is not None:
+        norm = normalize_rel_path(project_subpath, allow_dot=True)
+        if norm == ".":
+            return ""
+        target = repo_path / norm
+        if not is_within_root(target, repo_path) or not target.is_dir():
+            raise ValueError(
+                f"Invalid project_subpath '{project_subpath}': "
+                "must be an existing directory inside repository."
+            )
+        return norm
+
+    has_root_gradle = any(
+        (repo_path / f).exists()
+        for f in ("settings.gradle.kts", "settings.gradle", "gradlew")
+    )
+    if not has_root_gradle:
+        android_dir = repo_path / "android"
+        if android_dir.is_dir() and any(
+            (android_dir / f).exists()
+            for f in ("settings.gradle.kts", "settings.gradle", "gradlew")
+        ):
+            return "android"
+    return ""
+
+
 def start_run(
     task: str,
     repo_path: Path,
@@ -282,8 +315,15 @@ def start_run(
     use_worktree: bool = True,
     allow_in_place: bool = False,
     trust_mode: str | None = None,
+    project_subpath: str | None = None,
+    on_dirty_baseline: str = "fail",
 ) -> RunState:
     """Initialize a new spec-driven run with fail-closed worktree isolation."""
+    if on_dirty_baseline not in ("fail", "ignore", "carry_over"):
+        raise ValueError(
+            f"Invalid on_dirty_baseline '{on_dirty_baseline}'; "
+            "must be 'fail', 'ignore', or 'carry_over'."
+        )
     mode = _resolve_trust_mode(trust_mode)
     if mode == "enforced" and not _load_authority_secret():
         raise PermissionError(
@@ -295,11 +335,33 @@ def start_run(
     if git_check.returncode != 0:
         raise SnapshotError(f"Cannot start run: '{repo_path}' is not a valid git repository.")
     base_sha, repo_identity = resolve_git_identity(repo_path)
+    resolved_subpath = _resolve_project_subpath(repo_path, project_subpath)
+
+    dirty_res = _run_git(["status", "--porcelain"], cwd=repo_path)
+    if dirty_res.returncode != 0:
+        raise RuntimeError("Failed to inspect git status for source repository.")
+    is_dirty = bool(dirty_res.stdout.strip())
+    baseline_warnings: list[str] = []
 
     run_id = f"run-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     run_dir = run_dir_for(repo_path, run_id)
 
     if use_worktree:
+        if is_dirty:
+            if on_dirty_baseline == "fail":
+                raise RuntimeError(
+                    "Source repository has uncommitted/dirty changes; "
+                    "pass on_dirty_baseline='ignore' or 'carry_over' explicitly."
+                )
+            if on_dirty_baseline == "ignore":
+                baseline_warnings.append(
+                    "Dirty source repository ignored at run start; worktree starts at clean HEAD."
+                )
+            else:
+                baseline_warnings.append(
+                    "Dirty source repository changes carried over into isolated worktree."
+                )
+
         branch = f"aea/{run_id}"
         candidate = repo_path / ".aea" / "worktrees" / run_id
         candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -312,13 +374,46 @@ def start_run(
                 f"Failed to create isolated git worktree at '{candidate}': {res.stderr.strip()}"
             )
         worktree_path = candidate
+
+        if is_dirty and on_dirty_baseline == "carry_over":
+            diff_res = subprocess.run(
+                ["git", "diff", "--binary", "HEAD"],
+                cwd=repo_path,
+                capture_output=True,
+                check=False,
+            )
+            if diff_res.returncode == 0 and diff_res.stdout:
+                subprocess.run(
+                    ["git", "apply", "--allow-empty"],
+                    cwd=worktree_path,
+                    input=diff_res.stdout,
+                    capture_output=True,
+                    check=True,
+                )
+            untracked_res = subprocess.run(
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                cwd=repo_path,
+                capture_output=True,
+                check=False,
+            )
+            if untracked_res.returncode == 0:
+                for raw_item in untracked_res.stdout.split(b"\x00"):
+                    if not raw_item:
+                        continue
+                    rel_u = raw_item.decode("utf-8", errors="surrogateescape")
+                    if is_internal_aea_path(rel_u):
+                        continue
+                    src_u = repo_path / rel_u
+                    dst_u = worktree_path / rel_u
+                    if src_u.is_file():
+                        dst_u.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_u, dst_u)
     else:
         if not allow_in_place:
             raise ValueError(
                 "In-place mode requires explicit authorization (allow_in_place=True)."
             )
-        dirty_res = _run_git(["status", "--porcelain"], cwd=repo_path)
-        if dirty_res.returncode != 0 or dirty_res.stdout.strip():
+        if is_dirty:
             raise RuntimeError("Cannot start in-place run on a dirty repository.")
         branch_res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_path)
         if branch_res.returncode != 0:
@@ -341,6 +436,8 @@ def start_run(
         status=RunStatus.IN_PROGRESS,
         policy_digest=compute_policy_digest(effective_policy),
         trust_mode=mode,
+        project_subpath=resolved_subpath,
+        baseline_warnings=baseline_warnings,
         created_at=_now_iso(),
         updated_at=_now_iso(),
     )
@@ -640,6 +737,7 @@ def _submit_stage_locked(
         snapshot=snapshot,
         trusted_repo_path=repo_path,
         require_spec=state.size in (TaskSize.STANDARD, TaskSize.COMPLEX),
+        project_subpath=state.project_subpath,
     )
     state.gate_history[stage.value] = [r.to_dict() for r in results]
 
