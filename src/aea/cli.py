@@ -33,6 +33,7 @@ from aea.workflow import (
     build_review_packet,
     deliver_run,
     load_run,
+    recover_run_state,
     start_run,
     submit_stage,
 )
@@ -113,6 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_deliver = sub.add_parser("deliver", help="Commit on run branch and write report.md.")
     p_deliver.add_argument("run_id")
     p_deliver.add_argument("--message", default=None)
+
+    p_recover = sub.add_parser(
+        "recover",
+        help="Validate and restore corrupted run state from state.json.bak.",
+    )
+    p_recover.add_argument("run_id")
 
     p_export = sub.add_parser("export", help="Export canonical suite to target platform(s).")
     p_export.add_argument(
@@ -276,6 +283,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "deliver":
         try:
             state = deliver_run(repo, args.run_id, commit_message=args.message)
+        except Exception as exc:  # noqa: BLE001
+            _print_json({"error": redact_secrets(str(exc)), "status": "rejected"})
+            return 1
+        _print_json(state.to_dict())
+        return 0
+
+    if args.command == "recover":
+        try:
+            state = recover_run_state(repo, args.run_id)
         except Exception as exc:  # noqa: BLE001
             _print_json({"error": redact_secrets(str(exc)), "status": "rejected"})
             return 1

@@ -43,7 +43,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 ## 3. CLI & MCP Reference
 
-- **CLI**: `start`, `status`, `approve`, `submit`, `gate`, `review-packet`, `deliver`, `export`, `install`, `uninstall`, `profile`, `modules`, `conventions`, `impact`, `code {symbols,references,outline}`, `mcp`.
+- **CLI**: `start`, `status`, `approve`, `submit`, `gate`, `review-packet`, `deliver`, `recover`, `export`, `install`, `uninstall`, `profile`, `modules`, `conventions`, `impact`, `code {symbols,references,outline}`, `mcp`.
 - **MCP Tools**: `aea_start`, `aea_status`, `aea_approve` (blocked), `aea_submit`, `aea_gate_run`, `aea_review_packet`, `aea_deliver`, `aea_project_profile`, `aea_project_modules`, `aea_conventions_get`, `aea_code_symbols`, `aea_code_references`, `aea_code_outline`.
 
 ## 4. Android Support Matrix & Limitations
@@ -60,4 +60,5 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 - **JUnit & Lint Statuses**: Only `executed_passed` (non-zero tests, 0 failures/errors) counts as passing unit/instrumented test execution, and only `passed` counts for lint; `missing`, `no_tests`, `all_skipped`, `malformed`, and `stale` reports fail closed even on exit code 0.
 - **Device Statuses**: Unavailable or `unauthorized` adb targets report `not_verified` (never fabricated success).
+- **State Recovery**: If `.aea/runs/<run-id>/state.json` is corrupted, `load_run` fails closed without auto-resuming untrusted state. Run `python3 -m aea recover <run-id>` to validate `state.json.bak` (HMAC state MAC in enforced mode, stage transition order, candidate trees, policy digest, and artifact digests) and atomically restore `state.json`.
 - **Rollback**: Remove an active run worktree via `git worktree remove .aea/worktrees/<run_id>` and uninstall AEA-managed files with `python3 -m aea uninstall --scope project --project-dir <repo>`.
