@@ -74,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_approve.add_argument("run_id")
     p_approve.add_argument("--paths", nargs="*", help="Specific relative paths to approve.")
     p_approve.add_argument("--operator", default="operator", help="Operator identifier.")
+    p_approve.add_argument("--attestation", default=None, help="External approval attestation.")
 
     p_submit = sub.add_parser("submit", help="Submit a stage and run its automated gates.")
     p_submit.add_argument("run_id")
@@ -81,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_submit.add_argument("--artifact", type=Path, default=None)
     p_submit.add_argument("--verdict", choices=["approve", "request_changes"], default=None)
     p_submit.add_argument("--with-device", action="store_true")
+    p_submit.add_argument(
+        "--review-attestation", default=None, help="External review attestation."
+    )
 
     p_gate = sub.add_parser("gate", help="Run automated gates directly.")
     p_gate.add_argument(
@@ -175,23 +179,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "approve":
-        if not sys.stdin.isatty():
+        if not sys.stdin.isatty() and not args.attestation:
             _print_json(
                 {
                     "error": (
-                        "aea approve requires an interactive trusted operator terminal (TTY); "
-                        "agents cannot self-approve."
+                        "aea approve requires an interactive trusted operator terminal (TTY) "
+                        "or external attestation; agents cannot self-approve."
                     )
                 }
             )
             return 1
-        state = approve_paths(
-            repo,
-            args.run_id,
-            paths=args.paths,
-            operator=args.operator,
-            trusted_operator=True,
-        )
+        try:
+            state = approve_paths(
+                repo,
+                args.run_id,
+                paths=args.paths,
+                operator=args.operator,
+                trusted_operator=True,
+                attestation=args.attestation,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _print_json({"error": str(exc), "status": "rejected"})
+            return 1
         _print_json(state.to_dict())
         return 0
 
@@ -204,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
                 artifact_path=args.artifact,
                 review_verdict=args.verdict,
                 with_device=args.with_device,
+                review_attestation=args.review_attestation,
             )
         except Exception as exc:  # noqa: BLE001
             _print_json({"error": str(exc), "status": "rejected"})
