@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -37,6 +38,80 @@ from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolv
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _resolve_trust_mode(explicit: str | None = None) -> str:
+    mode = (explicit or os.environ.get("AEA_TRUST_MODE", "advisory")).strip().lower()
+    if mode not in ("advisory", "enforced"):
+        raise ValueError(f"Invalid trust_mode '{mode}'; must be 'advisory' or 'enforced'.")
+    return mode
+
+
+def _load_authority_secret() -> str | None:
+    secret = os.environ.get("AEA_AUTHORITY_SECRET", "").strip()
+    if secret:
+        return secret
+    key_file = os.environ.get("AEA_AUTHORITY_KEY_FILE", "").strip()
+    if key_file:
+        p = Path(key_file)
+        if p.is_file():
+            content = p.read_text(encoding="utf-8").strip()
+            if content:
+                return content
+    return None
+
+
+def sign_approval_attestation(
+    secret: str,
+    run_id: str,
+    candidate_hash: str,
+    policy_digest: str,
+    paths: list[str],
+    operator: str,
+) -> str:
+    """Compute an HMAC-SHA256 approval attestation bound to run, candidate, policy, and paths."""
+    payload = json.dumps(
+        {
+            "kind": "approval",
+            "run_id": run_id,
+            "candidate_hash": candidate_hash,
+            "policy_digest": policy_digest,
+            "paths": sorted(paths),
+            "operator": operator.strip(),
+        },
+        sort_keys=True,
+    )
+    return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def sign_review_attestation(
+    secret: str,
+    run_id: str,
+    candidate_hash: str,
+    policy_digest: str,
+    verdict: str,
+    reviewer: str,
+) -> str:
+    """Compute an HMAC-SHA256 review attestation bound to run, candidate, policy, and verdict."""
+    payload = json.dumps(
+        {
+            "kind": "review",
+            "run_id": run_id,
+            "candidate_hash": candidate_hash,
+            "policy_digest": policy_digest,
+            "verdict": verdict.lower(),
+            "reviewer": reviewer.strip(),
+        },
+        sort_keys=True,
+    )
+    return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _compute_state_mac(secret: str, state: RunState) -> str:
+    data = state.to_dict()
+    data.pop("state_mac", None)
+    payload = json.dumps(data, sort_keys=True)
+    return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _hash_file(path: Path) -> str:
@@ -134,6 +209,19 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
     if not state_file.exists():
         raise FileNotFoundError(f"Run '{run_id}' not found at {state_file}")
     state = RunState.from_dict(json.loads(state_file.read_text(encoding="utf-8")))
+    env_enforced = os.environ.get("AEA_TRUST_MODE", "").strip().lower() == "enforced"
+    if state.trust_mode == "enforced" or env_enforced:
+        secret = _load_authority_secret()
+        if not secret:
+            raise PermissionError(
+                "Enforced trust mode requires an external authority key "
+                "(AEA_AUTHORITY_SECRET or AEA_AUTHORITY_KEY_FILE)."
+            )
+        expected_mac = _compute_state_mac(secret, state)
+        if not state.state_mac or not hmac.compare_digest(state.state_mac, expected_mac):
+            raise PermissionError(
+                "State integrity check failed: forged or tampered state.json."
+            )
     if state.run_id != run_id:
         raise ValueError(f"Run ID mismatch: expected '{run_id}', found '{state.run_id}'.")
     if Path(state.repo_path).resolve() != repo_resolved:
@@ -159,6 +247,14 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
 def save_run(repo_path: Path, state: RunState) -> None:
     validate_run_id(state.run_id)
     state.updated_at = _now_iso()
+    if state.trust_mode == "enforced":
+        secret = _load_authority_secret()
+        if not secret:
+            raise PermissionError(
+                "Enforced trust mode requires an external authority key "
+                "(AEA_AUTHORITY_SECRET or AEA_AUTHORITY_KEY_FILE)."
+            )
+        state.state_mac = _compute_state_mac(secret, state)
     run_dir = run_dir_for(repo_path, state.run_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     state_file = run_dir / "state.json"
@@ -182,8 +278,15 @@ def start_run(
     size: TaskSize = TaskSize.STANDARD,
     use_worktree: bool = True,
     allow_in_place: bool = False,
+    trust_mode: str | None = None,
 ) -> RunState:
     """Initialize a new spec-driven run with fail-closed worktree isolation."""
+    mode = _resolve_trust_mode(trust_mode)
+    if mode == "enforced" and not _load_authority_secret():
+        raise PermissionError(
+            "Enforced trust mode requires an external authority secret "
+            "(AEA_AUTHORITY_SECRET or AEA_AUTHORITY_KEY_FILE)."
+        )
     repo_path = repo_path.resolve()
     git_check = _run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_path)
     if git_check.returncode != 0:
@@ -234,6 +337,7 @@ def start_run(
         repo_identity=repo_identity,
         status=RunStatus.IN_PROGRESS,
         policy_digest=compute_policy_digest(effective_policy),
+        trust_mode=mode,
         created_at=_now_iso(),
         updated_at=_now_iso(),
     )
@@ -288,6 +392,7 @@ def approve_paths(
     paths: list[str] | None = None,
     operator: str = "operator",
     trusted_operator: bool = False,
+    attestation: str | None = None,
 ) -> RunState:
     """Record trusted human approval bound to run_id and current candidate_hash."""
     if not trusted_operator:
@@ -320,16 +425,36 @@ def approve_paths(
             if classify_path(p, policy) == AuthorityDecision.FORBIDDEN:
                 raise PermissionError(f"Forbidden path cannot be approved: '{p}'")
 
-        state.approval_records.append(
-            {
-                "run_id": state.run_id,
-                "candidate_hash": snapshot.candidate_hash,
-                "paths": targets,
-                "scope": f"stage:{state.current_stage.value}",
-                "operator": operator.strip(),
-                "granted_at": _now_iso(),
-            }
-        )
+        token = (attestation or os.environ.get("AEA_APPROVAL_TOKEN", "")).strip()
+        if state.trust_mode == "enforced":
+            secret = _load_authority_secret()
+            if not secret:
+                raise PermissionError("Enforced trust mode requires an external authority key.")
+            expected = sign_approval_attestation(
+                secret=secret,
+                run_id=state.run_id,
+                candidate_hash=snapshot.candidate_hash,
+                policy_digest=state.policy_digest,
+                paths=targets,
+                operator=operator.strip(),
+            )
+            if not token or not hmac.compare_digest(token, expected):
+                raise PermissionError(
+                    "Valid external approval attestation is required in enforced trust mode."
+                )
+
+        record: dict[str, Any] = {
+            "run_id": state.run_id,
+            "candidate_hash": snapshot.candidate_hash,
+            "policy_digest": state.policy_digest,
+            "paths": targets,
+            "scope": f"stage:{state.current_stage.value}",
+            "operator": operator.strip(),
+            "granted_at": _now_iso(),
+        }
+        if token:
+            record["attestation"] = token
+        state.approval_records.append(record)
         for item in targets:
             if item not in state.approvals:
                 state.approvals.append(item)
@@ -350,6 +475,7 @@ def submit_stage(
     implementer_id: str = "aea-implementer",
     reviewer: str = "aea-reviewer",
     review_context: str = "independent",
+    review_attestation: str | None = None,
 ) -> tuple[RunState, list[GateResult]]:
     """Validate stage submission, run automated gates, and advance if all gates pass."""
     with run_lock(repo_path, run_id):
@@ -363,6 +489,7 @@ def submit_stage(
             implementer_id=implementer_id,
             reviewer=reviewer,
             review_context=review_context,
+            review_attestation=review_attestation,
         )
 
 
@@ -453,6 +580,7 @@ def _submit_stage_locked(
     implementer_id: str = "aea-implementer",
     reviewer: str = "aea-reviewer",
     review_context: str = "independent",
+    review_attestation: str | None = None,
 ) -> tuple[RunState, list[GateResult]]:
     state = load_run(repo_path, run_id)
     if stage == Stage.DELIVER:
@@ -569,14 +697,34 @@ def _submit_stage_locked(
         state.verified_candidate_hash = snapshot.candidate_hash
 
     if stage == Stage.REVIEW and snapshot is not None and state.review_verdict == "approve":
+        rev_token = (review_attestation or os.environ.get("AEA_REVIEW_TOKEN", "")).strip()
+        if state.trust_mode == "enforced":
+            secret = _load_authority_secret()
+            if not secret:
+                raise PermissionError("Enforced trust mode requires an external authority key.")
+            expected_rev = sign_review_attestation(
+                secret=secret,
+                run_id=state.run_id,
+                candidate_hash=snapshot.candidate_hash,
+                policy_digest=state.policy_digest,
+                verdict="approve",
+                reviewer=reviewer.strip(),
+            )
+            if not rev_token or not hmac.compare_digest(rev_token, expected_rev):
+                raise PermissionError(
+                    "Valid external review attestation is required in enforced trust mode."
+                )
         state.review_record = {
             "reviewer": reviewer.strip(),
             "context": review_context.strip() or "independent",
             "verdict": "approve",
             "candidate_hash": snapshot.candidate_hash,
             "tree_sha": snapshot.tree_sha,
+            "policy_digest": state.policy_digest,
             "reviewed_at": _now_iso(),
         }
+        if rev_token:
+            state.review_record["attestation"] = rev_token
 
     if effective_artifact is not None and effective_artifact.is_file():
         state.artifact_records[stage.value] = {
@@ -657,6 +805,22 @@ def _deliver_run_locked(
     state = load_run(repo_path, run_id)
     if state.current_stage != Stage.DELIVER:
         raise ValueError(f"Run '{run_id}' must be at 'deliver' stage (at '{state.current_stage}')")
+    required_prior = [s.value for s in stages_for_size(state.size) if s != Stage.DELIVER]
+    missing_stages = [s for s in required_prior if s not in state.completed_stages]
+    if missing_stages:
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise ValueError(
+            f"Cannot deliver with incomplete prior stages {missing_stages}; transition blocked."
+        )
+    for req_gate_stage in (Stage.IMPLEMENT.value, Stage.VERIFY.value):
+        entries = state.gate_history.get(req_gate_stage, [])
+        if not entries or not all(g.get("passed") is True for g in entries):
+            state.status = RunStatus.BLOCKED
+            save_run(repo_path, state)
+            raise ValueError(
+                f"Cannot deliver without passing gate history for '{req_gate_stage}'."
+            )
     if state.review_verdict != "approve" or state.review_record.get("verdict") != "approve":
         raise ValueError("Cannot deliver without an 'approve' review record.")
 
@@ -755,6 +919,7 @@ def _deliver_run_locked(
         f"- **Commit**: `{head_sha.stdout.strip()}`",
         f"- **Tree SHA**: `{head_tree.stdout.strip()}`",
         f"- **Candidate Hash**: `{snapshot.candidate_hash}`",
+        f"- **Trust Mode**: `{state.trust_mode}`",
         f"- **Size**: `{state.size.value}`",
         f"- **Reviewer**: `{state.review_record.get('reviewer')}` "
         f"({state.review_record.get('context')})",
