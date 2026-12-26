@@ -136,3 +136,86 @@ exit 0
     ev_to = execute_planned_task(tmp_path, slow_task, candidate_hash="cand-abc")
     assert ev_to.timed_out is True
     assert ev_to.status == "timed_out"
+
+
+def test_missing_zero_executed_and_stale_reports_fail_closed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import aea.verification.device as dev_mod
+    from aea.verification.device import DeviceTarget, run_instrumented_verification
+
+    gw = tmp_path / "gradlew"
+    gw.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    gw.chmod(0o755)
+
+    unit_task = PlannedTask(
+        task=":app:testDebugUnitTest",
+        module=":app",
+        category="unit_test",
+        required=True,
+        rationale="Unit tests",
+        command=["./gradlew", ":app:testDebugUnitTest"],
+        timeout_seconds=30,
+        expected_reports=["app/build/test-results/"],
+    )
+    lint_task = PlannedTask(
+        task=":app:lintDebug",
+        module=":app",
+        category="lint",
+        required=True,
+        rationale="Lint",
+        command=["./gradlew", ":app:lintDebug"],
+        timeout_seconds=30,
+        expected_reports=["app/build/reports/lint-results-debug.xml"],
+    )
+
+    # 1. Missing JUnit & Lint reports -> must fail even though gradlew exited 0
+    ev_missing_test = execute_planned_task(tmp_path, unit_task, candidate_hash="c1")
+    assert ev_missing_test.status == "failed"
+    assert ev_missing_test.junit is not None and ev_missing_test.junit.status == "missing"
+
+    ev_missing_lint = execute_planned_task(tmp_path, lint_task, candidate_hash="c1")
+    assert ev_missing_lint.status == "failed"
+    assert ev_missing_lint.lint is not None and ev_missing_lint.lint.status == "missing"
+
+    # 2. Zero executed tests (no_tests and all_skipped) -> must fail
+    rdir = tmp_path / "app" / "build" / "test-results"
+    rdir.mkdir(parents=True)
+    xml = rdir / "TEST-Zero.xml"
+    xml.write_text('<testsuite tests="0" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+    assert execute_planned_task(tmp_path, unit_task, candidate_hash="c1").status == "failed"
+
+    xml.write_text('<testsuite tests="2" failures="0" errors="0" skipped="2"/>', encoding="utf-8")
+    assert execute_planned_task(tmp_path, unit_task, candidate_hash="c1").status == "failed"
+
+    # 3. Stale JUnit report (mtime older than task start) -> must fail
+    gw.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    xml.write_text('<testsuite tests="2" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(xml, (old, old))
+    ev_stale = execute_planned_task(tmp_path, unit_task, candidate_hash="c1")
+    assert ev_stale.status == "failed"
+    assert ev_stale.junit is not None and ev_stale.junit.status == "stale"
+
+    # 4. Instrumented verification with missing report -> failed; no device -> not_verified
+    dev = DeviceTarget(serial="emulator-5554", state="device", is_emulator=True)
+    monkeypatch.setattr(dev_mod, "discover_devices", lambda adb_path=None: [dev])
+    inst_res = run_instrumented_verification(tmp_path, candidate_hash="c1")
+    assert inst_res.status == "failed"
+
+    monkeypatch.setattr(dev_mod, "discover_devices", lambda adb_path=None: [])
+    no_dev_res = run_instrumented_verification(tmp_path, candidate_hash="c1")
+    assert no_dev_res.status == "not_verified"
+
+    # 5. Valid fresh lint report -> passed
+    lint_xml = tmp_path / "app" / "build" / "reports" / "lint-results-debug.xml"
+    lint_xml.parent.mkdir(parents=True, exist_ok=True)
+    gw.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "<issues><issue id=\\"Unused\\" severity=\\"Warning\\"/></issues>" '
+        "> app/build/reports/lint-results-debug.xml\n",
+        encoding="utf-8",
+    )
+    gw.chmod(0o755)
+    ev_lint_ok = execute_planned_task(tmp_path, lint_task, candidate_hash="c1")
+    assert ev_lint_ok.status == "passed"

@@ -53,6 +53,6 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 ## 5. Evidence Interpretation, Recovery & Rollback
 
-- **JUnit Statuses**: Only `executed_passed` (non-zero tests, 0 failures/errors) counts as passing unit test execution; `no_tests`, `all_skipped`, `malformed`, and `stale` are explicitly surfaced.
+- **JUnit & Lint Statuses**: Only `executed_passed` (non-zero tests, 0 failures/errors) counts as passing unit/instrumented test execution, and only `passed` counts for lint; `missing`, `no_tests`, `all_skipped`, `malformed`, and `stale` reports fail closed even on exit code 0.
 - **Device Statuses**: Unavailable or `unauthorized` adb targets report `not_verified` (never fabricated success).
 - **Rollback**: Remove an active run worktree via `git worktree remove .aea/worktrees/<run_id>` and uninstall AEA-managed files with `python3 -m aea uninstall --scope project --project-dir <repo>`.

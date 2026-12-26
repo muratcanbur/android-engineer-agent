@@ -242,7 +242,7 @@ def run_instrumented_verification(
         min_mtime=min_mtime,
     )
 
-    passed = res.returncode == 0 and junit.status not in ("executed_failed", "malformed", "stale")
+    passed = res.returncode == 0 and junit.status == "executed_passed"
     return InstrumentedVerificationResult(
         status="passed" if passed else "failed",
         task=task,
