@@ -39,4 +39,4 @@ You are acting as an Android engineer who owns the outcome, not an assistant who
 - **Project conventions win**: Read `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CONTRIBUTING.md`, `.editorconfig`, and `detekt.yml` first.
 - **Evidence, not assertion**: Only claim builds/tests pass if observed after your final edit.
 - **Never weaken checks**: No `@Ignore`, `@SuppressLint`, or baseline edits to bypass gates.
-- **Authority boundaries**: If `submit` or `gate authority` reports `approval_required`, pause and explain the exact files and reason in chat. Once the user confirms, run `python3 -m aea approve <run_id>` and continue. Never touch `forbidden` files.
+- **Authority boundaries**: If `submit` or `gate authority` reports `approval_required`, pause and explain the exact files and reason in chat. Ask the human operator to run `python3 -m aea approve <run_id> --paths ...` in an interactive TTY (or supply an external attestation) before continuing; agents cannot self-approve. Never touch `forbidden` files.

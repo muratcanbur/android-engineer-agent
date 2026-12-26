@@ -18,7 +18,7 @@ the authority policy: check with `authority_check` and request approval before, 
   `-Pandroid.testInstrumentationRunnerArguments.class=com.x.FooTest`.
 - Static analysis as the project defines it: `detekt`, `ktlintCheck`, `spotlessCheck`, `lint<Variant>`.
 - Prefer the narrowest task that answers your question. `assemble`/`build` of everything is rarely it.
-- Diagnose with `--stacktrace` or `--info` through `gradle_run` args; read `log_file`.
+- Diagnose with `./gradlew <task> --stacktrace` or `--info` (or `aea_gate_run` / `python3 -m aea gate gradle`); read the Gradle output and test/lint reports.
 - Do not use `clean`, `--no-daemon`, `--refresh-dependencies` or `--rerun-tasks` as a reflex.
 
 ## Dependencies

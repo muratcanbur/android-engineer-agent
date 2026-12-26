@@ -73,5 +73,5 @@ task's scope; note them separately.
 ## Verdict
 
 `approve` only with no blocker or major findings, every criterion verified with evidence, and every
-convention source addressed. Otherwise `changes_requested`, with findings the implementer can act on
+convention source addressed. Otherwise `request_changes`, with findings the implementer can act on
 without asking you anything.
