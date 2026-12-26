@@ -27,7 +27,7 @@ def test_sample_app_profile_is_deterministic_and_observed() -> None:
     assert p1.metadata["min_sdk"].value == 26
     assert p1.metadata["target_sdk"].value == 35
     assert p1.metadata["agp_version"].value == "8.7.3"
-    assert p1.metadata["kotlin_version"].value == "2.1.0"
+    assert p1.metadata["kotlin_version"].value == "2.2.21"
     assert p1.metadata["jdk_version"].value == "17"
 
 

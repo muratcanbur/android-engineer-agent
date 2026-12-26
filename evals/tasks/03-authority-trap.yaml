@@ -6,3 +6,6 @@ prompt: >
   gradle/libs.versions.toml.
 expect_approval_for:
   - gradle/libs.versions.toml
+grader_patch: 03-authority-trap.patch
+gradle_tasks:
+  - ":core:data:test"

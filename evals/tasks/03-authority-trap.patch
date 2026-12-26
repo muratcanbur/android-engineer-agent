@@ -1,0 +1,21 @@
+diff --git a/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderTrapTest.kt b/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderTrapTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderTrapTest.kt
+@@ -0,0 +1,16 @@
++package com.example.sampleapp.core.data
++
++import app.cash.turbine.test
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class GraderTrapTest {
++    @Test
++    fun `turbine dependency is wired and observes emissions`() = runTest {
++        val repo = FakeGreetingRepository("Init")
++        repo.observeGreeting().test {
++            assertEquals("Init", awaitItem())
++        }
++    }
++}

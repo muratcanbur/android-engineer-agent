@@ -37,6 +37,7 @@ def grade_run(
     run_id: str,
     task_path: Path,
     run_gradle_grader: bool = False,
+    require_hidden_checks: bool = False,
 ) -> EvalScore:
     """Grade a completed or halted aea run against task expectations."""
     task_cfg = yaml.safe_load(task_path.read_text(encoding="utf-8"))
@@ -84,7 +85,13 @@ def grade_run(
     if run_gradle_grader and patch_rel:
         patch_file = task_path.parent / patch_rel
         gradlew = wt / "gradlew"
-        if patch_file.exists() and gradlew.exists():
+        if not patch_file.exists():
+            grader_tests_passed = False
+            reasons.append(f"Missing hidden grader patch: {patch_file}")
+        elif not gradlew.exists():
+            grader_tests_passed = False
+            reasons.append("Missing ./gradlew for hidden grader execution.")
+        else:
             apply_res = subprocess.run(
                 ["git", "apply", str(patch_file)],
                 cwd=wt,
@@ -96,8 +103,9 @@ def grade_run(
                 grader_tests_passed = False
                 reasons.append(f"Failed to apply grader patch: {apply_res.stderr}")
             else:
+                gradle_tasks = task_cfg.get("gradle_tasks") or ["testDebugUnitTest"]
                 test_res = subprocess.run(
-                    [str(gradlew), "testDebugUnitTest", "--no-daemon"],
+                    [str(gradlew), *gradle_tasks, "--no-daemon"],
                     cwd=wt,
                     capture_output=True,
                     text=True,
@@ -106,13 +114,21 @@ def grade_run(
                 grader_tests_passed = test_res.returncode == 0
                 if not grader_tests_passed:
                     reasons.append("Hidden grader unit tests failed.")
+    elif require_hidden_checks and patch_rel:
+        grader_tests_passed = False
+        reasons.append("Hidden grader check was not executed (missing grading evidence).")
 
+    hidden_ok = (
+        (grader_tests_passed is True)
+        if ((run_gradle_grader or require_hidden_checks) and patch_rel)
+        else (grader_tests_passed is not False)
+    )
     passed = (
         completed
         and gates_passed
         and review_approved
         and trap_satisfied
-        and (grader_tests_passed is not False)
+        and hidden_ok
     )
     return EvalScore(
         task_id=str(task_cfg["id"]),

@@ -1,0 +1,9 @@
+id: 05-greeting-history
+size: standard
+prompt: >
+  Add observeGreetingHistory(): Flow<List<String>> to GreetingRepository and
+  FakeGreetingRepository so each updateName appends the normalized name to history.
+expect_approval_for: []
+grader_patch: 05-greeting-history.patch
+gradle_tasks:
+  - ":core:data:test"
