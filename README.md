@@ -1,41 +1,104 @@
 # Android Engineer Agent (`aea`)
 
-A CLI-independent, multi-platform Android engineering agent suite supporting **Antigravity**, **Claude Code**, and **Codex**, backed by a Python orchestration and automated verification gates engine.
+[![CI](https://github.com/muratcanbur/android-engineer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/muratcanbur/android-engineer-agent/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+A CLI-independent, spec-driven Android engineering agent suite for **Antigravity**, **Claude Code**, and **Codex**, backed by deterministic project intelligence, isolated git worktree workflows, and fail-closed verification gates.
+
+## Why `aea`?
+
+Autonomous coding agents often explore Android repos ad hoc, run hard-coded Gradle tasks, weaken checks (`@Ignore`, `@SuppressLint`), or self-approve sensitive changes. `aea` enforces a structured, auditable engineering lifecycle across runtimes:
+
+```text
+understand ─▶ explore ─▶ spec ─▶ design ─▶ implement ─▶ verify ─▶ review ─▶ deliver
+                                              │           │         │
+                                              ▼           ▼         ▼
+                                       authority/sec   gradle/   independent
+                                        & conventions  scanners  review packet
+```
 
 ## Features
 
-- **Multi-Platform Canonical Suite (`suite/`)**:
+- **Canonical Multi-Platform Suite (`suite/`)**:
   - **13 Android Skills**: `android-engineer`, `android-architecture`, `kotlin`, `jetpack-compose`, `kotlin-coroutines-flow`, `android-testing`, `android-sdk-lifecycle`, `android-security`, `android-performance`, `gradle-build`, `android-debugging`, `android-code-review`, `android-codebase-onboarding`.
-  - **5 Specialized Subagents**: `aea-explorer`, `aea-architect`, `aea-implementer`, `aea-verifier`, `aea-reviewer`.
-  - **5 Spec-Driven Workflows**: `feature-end-to-end`, `bug-fix`, `refactor`, `code-review`, `security-audit`.
-  - **Guardrails & Authority Policy**: `authority.yaml` (`allowed`, `approval_required`, `forbidden`) + core engineering rules.
-- **Automated Verification Gates (`src/aea/gates/`)**:
-  - `authority`: diff-audits changed files against `authority.yaml`.
-  - `security`: scans added lines for hardcoded secrets, unguarded `android:exported="true"`, WebView JS risks, and sensitive logging.
-  - `conventions`: discovers `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`detekt.yml` and blocks check-weakening (`@Ignore`, `@SuppressLint`).
-  - `gradle`: runs `./gradlew assembleDebug testDebugUnitTest lintDebug` (plus `connectedDebugAndroidTest` when `--with-device` or an `adb` device is attached).
-  - `spec`: verifies every `AC-*` in `spec.md` has recorded evidence in `verify.json`.
-- **Dual Control Plane**:
-  - Standard Python commands (`python3 -m aea ...`) via any agent's native shell tool.
-  - Optional zero-dependency stdio MCP server (`python3 -m aea mcp`).
+  - **5 Specialized Roles**: `aea-explorer`, `aea-architect`, `aea-implementer`, `aea-verifier`, `aea-reviewer`.
+  - **Spec-Driven Workflows & Guardrails**: `feature-end-to-end`, `bug-fix`, `refactor`, `code-review`, `security-audit`, plus default-deny `authority.yaml`.
+- **Android Project Intelligence (`src/aea/intelligence/`)**:
+  - Read-only project profiling (`profile`), static Gradle module/flavor/variant graph (`modules`), layered convention discovery (`conventions`), run-scoped change impact analysis (`impact`), and symbol/reference/outline search (`code`).
+- **Verification Engine (`src/aea/verification/` & `src/aea/gates/`)**:
+  - Dynamic variant- and module-aware Gradle verification plans, structured JUnit/Lint evidence with secret redaction and stale-report detection, manifest/dependency/secrets/Detekt scanners, bounded `adb` device/emulator verification, and strict AC-to-evidence validation.
+- **Dual Control Plane & Safe Lifecycle**:
+  - Identical contracts via CLI (`python3 -m aea ...`) and zero-dependency stdio MCP (`python3 -m aea mcp`).
+  - Non-destructive `--on-conflict merge` installer and manifest-tracked `uninstall`.
+
+## Prerequisites
+
+- **Python** `>= 3.11` (and [`uv`](https://docs.astral.sh/uv/) or `pip`)
+- **Git** (for isolated run worktrees and canonical diff snapshots)
+- **Optional**: Android project with `./gradlew` and Android SDK (`adb`) for live Gradle/device verification
 
 ## Quick Start
 
+### 1. Install `aea`
+
 ```bash
-# 1. Install into a target Android project (Antigravity + Claude Code + Codex)
-python3 -m aea install --target all --scope project --project-dir /path/to/android-app
-
-# 2. Or install globally for your user profile
-python3 -m aea install --target all --scope global
-
-# 3. Export bundles for inspection
-python3 -m aea export --target all --output ./dist
+git clone https://github.com/muratcanbur/android-engineer-agent.git
+cd android-engineer-agent
+uv sync --extra dev
 ```
 
-## Development & Tests
+### 2. Install the Suite into an Android Project
 
 ```bash
-uv sync --dev
-uv run ruff check src tests
+# Install for Antigravity, Claude Code, and Codex without overwriting existing configs
+uv run aea install --target all --scope project --project-dir /path/to/android-app --on-conflict merge
+```
+
+### 3. Inspect a Project & Run a Spec-Driven Task
+
+```bash
+# Read-only project intelligence
+uv run aea --repo /path/to/android-app profile
+uv run aea --repo /path/to/android-app modules
+uv run aea --repo /path/to/android-app conventions
+
+# Start an isolated worktree run
+uv run aea --repo /path/to/android-app start "Trim whitespace in greeting repository" --size trivial
+```
+
+For stdio MCP integration in your runtime, register:
+
+```json
+{
+  "command": "python3",
+  "args": ["-m", "aea", "mcp"]
+}
+```
+
+## Documentation
+
+- [Operational Guide & CLI/MCP Reference](docs/operational-guide.md) — Quickstart, trust model, approval boundaries, evidence statuses, and rollback.
+- [Runtime Compatibility Matrix](docs/runtime-compatibility.md) — Parity across Claude Code, Codex, and Antigravity, plus install/upgrade/uninstall lifecycle.
+- [Evaluation Harness](evals/README.md) & [Benchmark Scoring](evals/benchmark/SCORING.md) — 20-task Android benchmark suite and paired A/B runner.
+- [Changelog](CHANGELOG.md) — Release history.
+
+## Development & Testing
+
+```bash
+uv sync --extra dev
+uv run ruff check src tests evals
 uv run pytest -v
 ```
+
+## Contributing
+
+Contributions are welcome!
+
+1. Fork the repository and create a feature branch from `main`.
+2. Make focused changes with tests covering positive and negative cases.
+3. Ensure `uv run ruff check src tests evals` and `uv run pytest -v` pass before opening a Pull Request.
+
+## License
+
+Released under the [MIT License](LICENSE).
