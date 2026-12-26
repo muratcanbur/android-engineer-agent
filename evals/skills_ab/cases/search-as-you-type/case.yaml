@@ -1,0 +1,8 @@
+id: search-as-you-type
+category: state holder
+prompt: >
+  Implement SearchViewModel. While the user types, the state shows the notes that
+  repository.search() finds for the text in the search field. Blank text shows no results
+  and sends no request. If a search fails, `error` is true until the next search.
+gradle_tasks: [":app:testDebugUnitTest"]
+hidden_tests: [com.example.fieldnotes.ui.HiddenSearchTest]

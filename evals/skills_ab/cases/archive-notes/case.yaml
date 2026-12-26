@@ -1,0 +1,9 @@
+id: archive-notes
+category: cross-module
+prompt: >
+  Add archiving. NotesRepository gets `suspend fun setArchived(id: String, archived:
+  Boolean)` and Note gets `archived`, which is false by default. NotesListViewModel does not
+  show archived notes. The server does not know about archiving, the app only keeps it on
+  the device.
+gradle_tasks: [":core:data:test", ":app:testDebugUnitTest"]
+hidden_tests: [com.example.fieldnotes.data.HiddenArchiveTest, com.example.fieldnotes.ui.HiddenArchiveListTest]

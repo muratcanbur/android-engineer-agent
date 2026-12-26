@@ -1,0 +1,7 @@
+id: lost-favourites
+category: concurrency
+prompt: >
+  When users mark several notes as favourite in quick succession, some of the stars
+  disappear again. Find the cause in OfflineFirstNotesRepository and fix it.
+gradle_tasks: [":core:data:test"]
+hidden_tests: [com.example.fieldnotes.data.HiddenFavouritesTest]

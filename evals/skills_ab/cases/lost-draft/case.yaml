@@ -1,0 +1,8 @@
+id: lost-draft
+category: lifecycle
+prompt: >
+  Users report that the text they typed in the note editor is gone when they come back after
+  using other apps for a while. Rotating the phone does not lose it. Fix this in
+  EditNoteViewModel.
+gradle_tasks: [":app:testDebugUnitTest"]
+hidden_tests: [com.example.fieldnotes.ui.HiddenDraftTest]

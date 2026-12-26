@@ -1,0 +1,7 @@
+id: red-test
+category: debugging
+prompt: >
+  `./gradlew :core:data:test` fails since this morning's change to DayLabel. Get the tests
+  green again.
+gradle_tasks: [":core:data:test"]
+hidden_tests: [com.example.fieldnotes.data.HiddenDayLabelTest]
