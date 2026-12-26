@@ -6,7 +6,7 @@ description: Find and fix Android performance problems - startup time, jank and 
 # Performance
 
 Measure, change one thing, measure again. A performance claim without a before/after number is a
-guess; report it as such in `not_verified` if you could not measure.
+guess; if you could not measure, report it as not verified.
 
 ## Where time goes
 

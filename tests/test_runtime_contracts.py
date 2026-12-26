@@ -20,9 +20,7 @@ def _tree_hashes(root: Path) -> dict[str, str]:
 def test_exports_are_deterministic_and_match_canonical_suite(tmp_path: Path) -> None:
     suite = default_suite_dir()
     canonical_skills = {p.parent.name for p in (suite / "skills").glob("*/SKILL.md")}
-    canonical_workflows = {p.name for p in (suite / "workflows").glob("*.md")}
     assert len(canonical_skills) == 13
-    assert len(canonical_workflows) == 6
 
     d1 = tmp_path / "exp1"
     d2 = tmp_path / "exp2"

@@ -26,7 +26,8 @@ def _build_gemini_md(suite_dir: Path) -> str:
     sections = [
         "# Android Engineer Agent (Antigravity Rules)",
         "",
-        "Follow the spec-driven workflow (`python3 -m aea ...` or `aea_*` MCP tools):",
+        "Use the `android-engineer` skill for changes to the app. For an isolated, recorded run",
+        "with enforced checks, use `python3 -m aea` as described in its `references/aea-runs.md`.",
         "",
     ]
     for md in sorted(rules_dir.glob("*.md")):
@@ -35,13 +36,16 @@ def _build_gemini_md(suite_dir: Path) -> str:
     return "\n".join(sections)
 
 
-def export_antigravity(suite_dir: Path, output_dir: Path) -> list[Path]:
+def export_antigravity(
+    suite_dir: Path, output_dir: Path, skills_only: bool = False
+) -> list[Path]:
     """Export canonical suite to Antigravity workspace/plugin layout."""
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
     written.extend(_copy_tree(suite_dir / "skills", output_dir / ".agents" / "skills"))
-    written.extend(_copy_tree(suite_dir / "workflows", output_dir / ".agents" / "workflows"))
+    if skills_only:
+        return written
     written.extend(_copy_tree(suite_dir / "rules", output_dir / ".agents" / "rules"))
     written.extend(_copy_tree(suite_dir / "agents", output_dir / "agents"))
 

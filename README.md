@@ -4,7 +4,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A CLI-independent, spec-driven Android engineering agent suite for **Antigravity**, **Claude Code**, and **Codex**, backed by deterministic project intelligence, isolated git worktree workflows, and fail-closed verification gates.
+Android engineering skills for **Claude Code**, **Codex**, and **Antigravity** that work on their own, plus an optional command line tool, `aea`, that adds deterministic project intelligence, isolated git worktree workflows, and fail-closed verification gates.
 
 ## Why `aea`?
 
@@ -21,9 +21,9 @@ understand ─▶ explore ─▶ spec ─▶ design ─▶ implement ─▶ veri
 ## Features
 
 - **Canonical Multi-Platform Suite (`suite/`)**:
-  - **13 Android Skills**: `android-engineer`, `android-architecture`, `kotlin`, `jetpack-compose`, `kotlin-coroutines-flow`, `android-testing`, `android-sdk-lifecycle`, `android-security`, `android-performance`, `gradle-build`, `android-debugging`, `android-code-review`, `android-codebase-onboarding`.
+  - **13 Android Skills** (need only `./gradlew`, `git` and `adb`): `android-engineer`, `android-architecture`, `kotlin`, `jetpack-compose`, `kotlin-coroutines-flow`, `android-testing`, `android-sdk-lifecycle`, `android-security`, `android-performance`, `gradle-build`, `android-debugging`, `android-code-review`, `android-codebase-onboarding`.
   - **5 Specialized Roles**: `aea-explorer`, `aea-architect`, `aea-implementer`, `aea-verifier`, `aea-reviewer`.
-  - **Spec-Driven Workflows & Guardrails**: `feature-end-to-end`, `bug-fix`, `refactor`, `code-review`, `security-audit`, plus default-deny `authority.yaml`.
+  - **Guides & Guardrails**: feature, bug-fix, refactor and `aea` run guides inside the `android-engineer` skill, a short always-loaded guardrail file, and default-deny `authority.yaml`.
 - **Android Project Intelligence (`src/aea/intelligence/`)**:
   - Read-only project profiling (`profile`), static Gradle module/flavor/variant graph (`modules`), layered convention discovery (`conventions`), run-scoped change impact analysis (`impact`), and symbol/reference/outline search (`code`).
 - **Verification Engine (`src/aea/verification/` & `src/aea/gates/`)**:
@@ -32,7 +32,25 @@ understand ─▶ explore ─▶ spec ─▶ design ─▶ implement ─▶ veri
   - Identical contracts via CLI (`python3 -m aea ...`) and zero-dependency stdio MCP (`python3 -m aea mcp`).
   - Non-destructive `--on-conflict merge` installer and manifest-tracked `uninstall`.
 
-## Prerequisites
+## Skills Only
+
+No Python needed. In Claude Code:
+
+```text
+/plugin marketplace add muratcanbur/android-engineer-agent
+/plugin install android-engineer@android-engineer-agent
+```
+
+With Codex:
+
+```bash
+codex plugin marketplace add muratcanbur/android-engineer-agent
+codex plugin add android-engineer@android-engineer-agent
+```
+
+For Antigravity, or to commit the skills to a project, use `aea install --skills-only` or copy the folders from `suite/skills/`. Use either the plugin or `aea install` in a project, not both; otherwise each skill appears twice.
+
+## Prerequisites (for `aea`)
 
 - **Python** `>= 3.11` (and [`uv`](https://docs.astral.sh/uv/) or `pip`)
 - **Git** (for isolated run worktrees and canonical diff snapshots)

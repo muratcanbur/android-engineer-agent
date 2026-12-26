@@ -20,6 +20,12 @@ from aea.paths import is_within_root
 _BEGIN_MARKER = "<!-- BEGIN AEA -->"
 _END_MARKER = "<!-- END AEA -->"
 _MERGE_MD_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+# Folders of our files that earlier versions installed and this one no longer has.
+_RETIRED_DIRS = {
+    "antigravity": (".agents/workflows", ".agents/rules"),
+    "claude": (".claude/commands",),
+    "codex": (".codex/workflows",),
+}
 
 
 def _sha256_file(path: Path) -> str:
@@ -96,26 +102,33 @@ def _is_claude_settings(path: Path) -> bool:
     return path.name == "settings.json" and path.parent.name == ".claude"
 
 
+def _dest_root(target: str, scope: str, project_dir: Path, home_dir: Path) -> Path:
+    if scope == "project":
+        return project_dir
+    if target == "antigravity":
+        return home_dir / ".gemini" / "config" / "plugins" / "android-engineer-agent"
+    return home_dir
+
+
 def _stage_export_bytes(
     targets: tuple[str, ...],
     scope: str,
     project_dir: Path,
     home_dir: Path,
     suite: Path,
+    skills_only: bool = False,
 ) -> dict[Path, bytes]:
     mapping: dict[Path, bytes] = {}
     with tempfile.TemporaryDirectory(prefix="aea-stage-") as tmp:
         stage_root = Path(tmp)
         for t in targets:
-            if scope == "project":
-                dest_root = project_dir
-            elif t == "antigravity":
-                dest_root = home_dir / ".gemini" / "config" / "plugins" / "android-engineer-agent"
-            else:
-                dest_root = home_dir
-
+            dest_root = _dest_root(t, scope, project_dir, home_dir)
             staged_sub = stage_root / t
-            files = export_target(t, staged_sub, suite_dir=suite)
+            # A global Antigravity install is a plugin and needs its plugin.json.
+            only_skills = skills_only and not (scope == "global" and t == "antigravity")
+            files = export_target(t, staged_sub, suite_dir=suite, skills_only=only_skills)
+            if skills_only and not only_skills:
+                files = [f for f in files if f.name == "plugin.json" or "skills" in f.parts]
             if scope == "global" and t == "antigravity":
                 skills_src = staged_sub / ".agents" / "skills"
                 skills_dst = staged_sub / "skills"
@@ -127,7 +140,7 @@ def _stage_export_bytes(
                 rel = f.relative_to(staged_sub)
                 mapping[dest_root / rel] = f.read_bytes()
 
-        if scope == "project":
+        if scope == "project" and not skills_only:
             auth_src = suite / "rules" / "authority.yaml"
             if auth_src.exists():
                 mapping[project_dir / ".aea" / "authority.yaml"] = auth_src.read_bytes()
@@ -176,6 +189,7 @@ def install_suite(
     suite_dir: Path | None = None,
     dry_run: bool = False,
     on_conflict: str = "merge",
+    skills_only: bool = False,
 ) -> dict[str, Any]:
     """Install exported agent suite safely with preflight, merge, rollback, and manifest."""
     if scope not in ("project", "global"):
@@ -196,9 +210,23 @@ def install_suite(
     merged: list[str] = list(manifest.get("merged_files", []))
     user_backups: dict[str, str] = dict(manifest.get("backups", {}))
 
-    planned = _stage_export_bytes(targets, scope, proj, home, suite)
+    planned = _stage_export_bytes(targets, scope, proj, home, suite, skills_only)
     for dest_path in planned:
         _validate_destination_path(dest_path, allowed_root)
+
+    retired: list[Path] = []
+    for key, digest in managed.items():
+        path = Path(key)
+        # Without the rest of the suite, a full install's other files look retired.
+        if skills_only or path in planned or not any(
+            path.is_relative_to(_dest_root(t, scope, proj, home) / folder)
+            for t in targets
+            for folder in _RETIRED_DIRS[t]
+        ):
+            continue
+        _validate_destination_path(path, allowed_root)
+        if path.is_file() and _sha256_file(path) == digest and key not in user_backups:
+            retired.append(path)
 
     conflicts: list[str] = []
     for dest_path in planned:
@@ -215,6 +243,7 @@ def install_suite(
             "dry_run": True,
             "planned_count": len(planned),
             "conflicts": conflicts,
+            "retired": [str(path) for path in retired],
         }
 
     if conflicts and on_conflict == "fail":
@@ -304,6 +333,11 @@ def install_suite(
                 managed[key] = _sha256_file(dest_path)
             written.append(key)
 
+        for path in retired:
+            backups[path] = path.read_bytes()
+            path.unlink()
+            managed.pop(str(path))
+
         _ensure_dirs_tracked(manifest_file.parent, created_dirs)
         _save_manifest(
             manifest_file,
@@ -326,6 +360,7 @@ def install_suite(
         "installed_count": len(written),
         "conflicts": conflicts,
         "preserved": preserved,
+        "retired": [str(path) for path in retired],
         "backups": {str(path): str(copy) for path, copy in to_back_up.items()},
         "manifest": str(manifest_file),
     }

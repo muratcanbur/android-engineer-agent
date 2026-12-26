@@ -1,0 +1,20 @@
+{
+  "name": "android-engineer-agent",
+  "interface": {
+    "displayName": "Android Engineer"
+  },
+  "plugins": [
+    {
+      "name": "android-engineer",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

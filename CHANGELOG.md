@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Plugins**: The skills can be installed as a Claude Code or Codex plugin, without Python.
+- **Installer**: `aea install --skills-only` installs the skills without agents, hooks, rules or policy files.
+- **Skill checks**: Tests reject skills that name unknown tools, commands, skills or files, or that need `aea`.
+
 ### Changed
+- **Skills**: All skills work without `aea`, using `./gradlew`, `git` and `adb`. `android-engineer` is now a short guide with feature, bug-fix, refactor and `aea` run references.
+- **Rules**: Only the core guardrails are always loaded; the Kotlin, Compose and testing rules live in their skills. Codex's `AGENTS.md` links to the roles instead of including them.
+- **Slash commands**: The separate workflow files (such as `/feature-end-to-end`) are gone; use the `android-engineer`, `android-code-review` and `android-security` skills. Upgrading removes the old files unless you edited them.
 - **Gradle gate**: All planned tasks run in one Gradle call instead of one call each.
 - **Gradle gate**: The result is `incomplete` instead of `blocked` when affected modules cannot be identified. It names them and says why the live Gradle query failed. Unaffected modules no longer matter.
 
