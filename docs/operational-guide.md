@@ -27,7 +27,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 ## 2. Trust Model & Approval Boundaries
 
-- **Default-Deny Authority**: Changes touching `approval_required` paths (e.g., `AndroidManifest.xml`, `build.gradle*`, `gradle/libs.versions.toml`) pause the run with `awaiting_approval`.
+- **Default-Deny Authority**: The package-trusted baseline policy is loaded independently of target repositories; repository `.aea/authority.yaml` policies may only tighten (never weaken) rules, and the effective policy digest is pinned at `start_run`. Changes touching `approval_required` paths (e.g., `AndroidManifest.xml`, `build.gradle*`, `gradle/libs.versions.toml`) pause the run with `awaiting_approval`.
 - **Trusted Operator TTY Only**: `python3 -m aea approve <run_id>` requires an interactive TTY (`sys.stdin.isatty()`). MCP `aea_approve` always fails closed.
 - **Untrusted Repo Conventions**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` are tagged `untrusted_repo_data` and never override AEA security or authority gates.
 - **Immutable Canonical Delivery**: Candidate snapshots compute a canonical Git `tree_sha` from the working tree via an isolated temporary index (preserving file modes and symlinks while ignoring `.git/index` and `assume-unchanged` flags); `deliver` commits that exact tree directly with `git commit-tree` (bypassing commit hooks and staged index divergence) and verifies `HEAD^{tree}` matches the verified and reviewed tree before marking `completed`.

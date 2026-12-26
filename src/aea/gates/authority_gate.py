@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import posixpath
 import subprocess
 from pathlib import Path
@@ -95,35 +97,84 @@ def _validate_policy_schema(data: Any) -> dict[str, list[str]]:
     return validated
 
 
+def _dedupe(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def load_trusted_base_policy() -> dict[str, list[str]]:
+    """Load the package-trusted baseline authority policy independently of target repos."""
+    pkg_policy = Path(__file__).resolve().parents[3] / "suite" / "rules" / "authority.yaml"
+    if pkg_policy.exists():
+        try:
+            loaded = yaml.safe_load(pkg_policy.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise AuthorityPolicyError(f"Invalid YAML in {pkg_policy}: {exc}") from exc
+        return _validate_policy_schema(loaded)
+    return {k: list(v) for k, v in DEFAULT_POLICY.items()}
+
+
+def _merge_tightening_policy(
+    base: dict[str, list[str]],
+    repo: dict[str, list[str]],
+) -> dict[str, list[str]]:
+    """Merge a target-repo policy so it may only tighten (never weaken) the trusted base."""
+    base_restricted = set(base.get("forbidden", [])) | set(base.get("approval_required", []))
+    repo_restricted = set(repo.get("forbidden", [])) | set(repo.get("approval_required", []))
+    conflicts = set(repo.get("allowed", [])) & (base_restricted | repo_restricted)
+    if conflicts:
+        raise AuthorityPolicyError(
+            "Conflicting authority policy: 'allowed' cannot overlap with "
+            f"forbidden/approval_required patterns {sorted(conflicts)}."
+        )
+    return {
+        "forbidden": _dedupe([*base.get("forbidden", []), *repo.get("forbidden", [])]),
+        "approval_required": _dedupe(
+            [*base.get("approval_required", []), *repo.get("approval_required", [])]
+        ),
+        "allowed": list(base.get("allowed", [])),
+        "_repo_allowed": list(repo.get("allowed", [])),
+    }
+
+
+def compute_policy_digest(policy: dict[str, Any]) -> str:
+    """Return a deterministic SHA-256 digest of the effective authority policy."""
+    return hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def load_authority_policy(
     worktree_path: Path,
     trusted_repo_path: Path | None = None,
     candidate_changed_files: set[str] | None = None,
 ) -> dict[str, list[str]]:
-    """Load and schema-validate authority.yaml from a trusted source outside candidate changes."""
+    """Load trusted base policy and optionally tighten with target-repo .aea/authority.yaml."""
     changed = candidate_changed_files or set()
-    pkg_policy = Path(__file__).resolve().parents[3] / "suite" / "rules" / "authority.yaml"
+    base = load_trusted_base_policy()
 
-    candidates: list[Path] = []
+    repo_policy_path: Path | None = None
     if trusted_repo_path is not None:
-        candidates.append(trusted_repo_path / ".aea" / "authority.yaml")
-        candidates.append(trusted_repo_path / "suite" / "rules" / "authority.yaml")
-    else:
-        if ".aea/authority.yaml" not in changed:
-            candidates.append(worktree_path / ".aea" / "authority.yaml")
-        if "suite/rules/authority.yaml" not in changed:
-            candidates.append(worktree_path / "suite" / "rules" / "authority.yaml")
-    if pkg_policy.exists():
-        candidates.append(pkg_policy)
+        cand = trusted_repo_path / ".aea" / "authority.yaml"
+        if cand.exists():
+            repo_policy_path = cand
+    elif ".aea/authority.yaml" not in changed:
+        cand = worktree_path / ".aea" / "authority.yaml"
+        if cand.exists():
+            repo_policy_path = cand
 
-    for candidate in candidates:
-        if candidate.exists():
-            try:
-                loaded = yaml.safe_load(candidate.read_text(encoding="utf-8"))
-            except yaml.YAMLError as exc:
-                raise AuthorityPolicyError(f"Invalid YAML in {candidate}: {exc}") from exc
-            return _validate_policy_schema(loaded)
-    return DEFAULT_POLICY
+    if repo_policy_path is not None:
+        try:
+            loaded = yaml.safe_load(repo_policy_path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise AuthorityPolicyError(f"Invalid YAML in {repo_policy_path}: {exc}") from exc
+        repo_policy = _validate_policy_schema(loaded)
+        return _merge_tightening_policy(base, repo_policy)
+
+    return base
 
 
 def _matches_any(norm: str, patterns: list[str]) -> bool:
@@ -152,6 +203,8 @@ def classify_path(rel_path: str, policy: dict[str, list[str]]) -> AuthorityDecis
     if _matches_any(norm, policy.get("approval_required", [])):
         return AuthorityDecision.APPROVAL_REQUIRED
     if _matches_any(norm, policy.get("allowed", [])):
+        if "_repo_allowed" in policy and not _matches_any(norm, policy["_repo_allowed"]):
+            return AuthorityDecision.APPROVAL_REQUIRED
         return AuthorityDecision.ALLOWED
     # Default-deny for unknown paths (including dotfiles not explicitly allowed)
     return AuthorityDecision.APPROVAL_REQUIRED
