@@ -103,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--with-device", action="store_true")
     p_gate.add_argument("--check-only", action="store_true")
 
+    p_hook = sub.add_parser("hook", help="Runtime hook entrypoints (fail-closed).")
+    hook_sub = p_hook.add_subparsers(dest="hook_command", required=True)
+    hook_sub.add_parser("pre-tool-use", help="Evaluate Claude Code PreToolUse JSON on stdin.")
+
     p_packet = sub.add_parser("review-packet", help="Output independent review packet JSON.")
     p_packet.add_argument("run_id")
 
@@ -251,7 +255,19 @@ def main(argv: list[str] | None = None) -> int:
         }
         res = gate_map[args.name]()
         _print_json(res.to_dict())
-        return 0 if (res.passed or args.check_only) else 1
+        return 0 if res.passed else 1
+
+    if args.command == "hook":
+        if args.hook_command == "pre-tool-use":
+            from aea.hooks import evaluate_pre_tool_use_hook
+
+            stdin_data = sys.stdin.read() if sys.stdin is not None else ""
+            code, output, err_msg = evaluate_pre_tool_use_hook(stdin_data, repo_hint=repo)
+            _print_json(output)
+            if err_msg:
+                print(err_msg, file=sys.stderr)
+            return code
+        return 2
 
     if args.command == "review-packet":
         _print_json(build_review_packet(repo, args.run_id))
