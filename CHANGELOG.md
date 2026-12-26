@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Gradle gate**: All planned tasks run in one Gradle call instead of one call each.
+- **Gradle gate**: The result is `incomplete` instead of `blocked` when affected modules cannot be identified. It names them and says why the live Gradle query failed. Unaffected modules no longer matter.
+
 ### Fixed
+- **Gradle gate**: A module without tests no longer fails. It is listed under `untested_modules`, unless `src/test` does contain tests that Gradle did not run.
+- **Gradle gate**: Repeating a check no longer fails with stale reports when Gradle confirms that they are up to date.
+- **Module discovery**: The live query works when the project uses Gradle's configuration cache or on-demand configuration, and reads the variants that really exist.
+- **Module discovery**: Benchmark modules (`com.android.test`) are compiled instead of blocking the plan. Static discovery reports modules it cannot identify when `settings.gradle` computes them.
 - **Branch history**: Forbidden files (such as keystores) and secrets committed and later removed on the run branch now block the run; previously a removed keystore was still delivered in the history.
 - **Policy files**: A `.aea/` file committed on the run branch is now reported and checked instead of being delivered unseen.
 - **Snapshots**: Capturing changes no longer fails when `.aea` is listed in `.gitignore`. `.gitattributes`, git config, and unusual line separators can no longer hide content from the reviewer or the security scan.

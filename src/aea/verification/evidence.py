@@ -11,6 +11,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aea.gradle_output import (
+    FAILED,
+    NO_SOURCE,
+    PLAIN_OUTPUT_FLAGS,
+    REUSED,
+    failure_reason,
+    outcome_of,
+    parse_task_outcomes,
+)
 from aea.verification.planner import PlannedTask
 
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -115,8 +124,9 @@ class TaskExecutionEvidence:
     candidate_hash: str
     tool: str = "gradle"
     tool_version: str | None = None
-    status: str = "failed"  # passed | failed | timed_out | unavailable
+    status: str = "failed"  # passed | no_tests | failed | timed_out | unavailable
     output_tail: str = ""
+    outcome: str | None = None  # what Gradle reported, e.g. EXECUTED or UP-TO-DATE
     report_digests: dict[str, str] = field(default_factory=dict)
     junit: JUnitSummary | None = None
     lint: LintSummary | None = None
@@ -285,6 +295,127 @@ def parse_lint_reports(
     )
 
 
+def _has_test_sources(module_dir: Path) -> bool:
+    """Return True if src/test holds anything that looks like a test."""
+    for path in (module_dir / "src" / "test").rglob("*"):
+        if path.suffix in (".kt", ".java", ".groovy") and path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"@(?:Parameterized)?Test\b", text):
+                return True
+    return False
+
+
+@dataclass(frozen=True)
+class _GradleRun:
+    exit_code: int | None
+    timed_out: bool
+    started: float
+    duration: float
+    output: str
+    unavailable: bool = False
+
+
+def _as_text(raw: str | bytes | None) -> str:
+    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw or ""
+
+
+def _run_gradle(root: Path, command: list[str], timeout_seconds: int) -> _GradleRun:
+    cmd = [str(root / "gradlew") if command[0] == "./gradlew" else command[0], *command[1:]]
+    start = time.time()
+    try:
+        res = subprocess.run(
+            cmd, cwd=root, capture_output=True, text=True, timeout=timeout_seconds, check=False
+        )
+        code, timed_out, output = res.returncode, False, res.stdout + "\n" + res.stderr
+    except subprocess.TimeoutExpired as exc:
+        output = _as_text(exc.stdout) + "\n" + _as_text(exc.stderr)
+        code, timed_out = None, True
+    except OSError as exc:
+        duration = round(time.time() - start, 3)
+        return _GradleRun(None, False, start, duration, str(exc), unavailable=True)
+    return _GradleRun(code, timed_out, start, round(time.time() - start, 3), output)
+
+
+def _collect_evidence(
+    root: Path,
+    planned: PlannedTask,
+    command: list[str],
+    run: _GradleRun,
+    outcomes: dict[str, str],
+    candidate_hash: str,
+    tool_version: str | None,
+) -> TaskExecutionEvidence:
+    outcome = outcome_of(planned.task, outcomes)
+    detail = ""
+    if run.unavailable:
+        status = "unavailable"
+    elif run.timed_out:
+        status = "timed_out"
+    elif run.exit_code == 0:
+        status = "passed"
+    elif outcome is None:
+        status, detail = "failed", "Gradle did not run this task."
+    else:
+        # Another task may have failed the build.
+        status = "failed" if outcome == FAILED else "passed"
+
+    junit: JUnitSummary | None = None
+    lint: LintSummary | None = None
+    digests: dict[str, str] = {}
+    if not run.unavailable:
+        # Reports must come from this run, unless Gradle confirms that they still match the
+        # current inputs. `lintDebug` only prints the report that `lintReportDebug` writes.
+        writer = planned.task
+        if planned.category == "lint":
+            module, _, name = planned.task.rpartition(":")
+            writer = f"{module}:{name.replace('lint', 'lintReport', 1)}" if module else name
+        reused = outcome_of(writer, outcomes) in REUSED
+        min_mtime = None if reused else run.started - 0.05
+        if planned.category == "unit_test":
+            junit = parse_junit_reports(root, planned.expected_reports, min_mtime=min_mtime)
+        elif planned.category == "lint":
+            lint = parse_lint_reports(root, planned.expected_reports, min_mtime=min_mtime)
+        report = junit or lint
+        for rel in report.report_files if report else []:
+            if (root / rel).is_file():
+                digests[rel] = _sha256_file(root / rel)
+
+    # Fail closed on missing, empty, failed, malformed, or stale reports. The one exception is
+    # a module for which Gradle finds no tests and which has none in src/test either.
+    if status == "passed" and junit and junit.status != "executed_passed":
+        module_dir = root / planned.expected_reports[0].partition("build/")[0]
+        if outcome == NO_SOURCE and not _has_test_sources(module_dir):
+            status = "no_tests"
+            junit = JUnitSummary(status="no_tests")
+            digests = {}
+        else:
+            status, detail = "failed", f"Test report: {junit.status}."
+    elif junit and junit.status == "executed_failed":
+        status = "failed"
+        detail = f"{junit.failures + junit.errors} of {junit.tests} test(s) failed."
+    if status == "passed" and lint and lint.status != "passed":
+        status, detail = "failed", f"Lint report: {lint.status}, {lint.errors} error(s)."
+
+    tail = "\n".join(run.output.splitlines()[-40:])
+    if status == "failed" and run.exit_code:
+        tail = f"{tail}\n{failure_reason(run.output, limit=400)}"
+    return TaskExecutionEvidence(
+        task=planned.task,
+        command=command,
+        exit_code=run.exit_code,
+        timed_out=run.timed_out,
+        duration_seconds=run.duration,
+        candidate_hash=candidate_hash,
+        tool_version=tool_version,
+        status=status,
+        output_tail=redact_secrets(f"{tail}\n{detail}" if detail else tail),
+        outcome=outcome,
+        report_digests=digests,
+        junit=junit,
+        lint=lint,
+    )
+
+
 def execute_planned_task(
     project_root: Path,
     planned: PlannedTask,
@@ -293,91 +424,40 @@ def execute_planned_task(
 ) -> TaskExecutionEvidence:
     """Execute a PlannedTask and collect structured, secret-redacted evidence."""
     root = project_root.resolve()
-    start = time.time()
-    min_mtime = start - 0.05
-
-    cmd = list(planned.command)
-    if cmd and cmd[0] == "./gradlew":
-        cmd[0] = str(root / "gradlew")
-
-    try:
-        res = subprocess.run(
-            cmd,
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=planned.timeout_seconds,
-            check=False,
-        )
-        duration = round(time.time() - start, 3)
-        raw_tail = "\n".join((res.stdout + "\n" + res.stderr).splitlines()[-40:])
-        output_tail = redact_secrets(raw_tail)
-        exit_code: int | None = res.returncode
-        timed_out = False
-        status = "passed" if res.returncode == 0 else "failed"
-    except subprocess.TimeoutExpired as exc:
-        duration = round(time.time() - start, 3)
-        raw_tail = (
-            ((exc.stdout or "") + "\n" + (exc.stderr or ""))
-            if isinstance(exc.stdout, str)
-            else ""
-        )
-        output_tail = redact_secrets(raw_tail[-2000:])
-        exit_code = None
-        timed_out = True
-        status = "timed_out"
-    except OSError as exc:
-        duration = round(time.time() - start, 3)
-        return TaskExecutionEvidence(
-            task=planned.task,
-            command=planned.command,
-            exit_code=None,
-            timed_out=False,
-            duration_seconds=duration,
-            candidate_hash=candidate_hash,
-            tool_version=tool_version,
-            status="unavailable",
-            output_tail=redact_secrets(str(exc)),
-        )
-
-    junit = (
-        parse_junit_reports(root, planned.expected_reports, min_mtime=min_mtime)
-        if planned.category == "unit_test"
-        else None
-    )
-    lint = (
-        parse_lint_reports(root, planned.expected_reports, min_mtime=min_mtime)
-        if planned.category == "lint"
-        else None
+    run = _run_gradle(root, planned.command, planned.timeout_seconds)
+    outcomes = parse_task_outcomes(run.output)
+    return _collect_evidence(
+        root, planned, planned.command, run, outcomes, candidate_hash, tool_version
     )
 
-    digests: dict[str, str] = {}
-    for rel_list in (
-        junit.report_files if junit else [],
-        lint.report_files if lint else [],
-    ):
-        for rel in rel_list:
-            p = root / rel
-            if p.is_file():
-                digests[rel] = _sha256_file(p)
 
-    # Fail closed if unit_test or lint has missing, empty, failed, malformed, or stale reports
-    if junit and junit.status != "executed_passed":
-        status = "failed"
-    if lint and lint.status != "passed":
-        status = "failed"
+def execute_planned_tasks(
+    project_root: Path,
+    planned: list[PlannedTask],
+    candidate_hash: str,
+) -> list[TaskExecutionEvidence]:
+    """Execute all tasks in one Gradle call and return their evidence in the same order.
 
-    return TaskExecutionEvidence(
-        task=planned.task,
-        command=planned.command,
-        exit_code=exit_code,
-        timed_out=timed_out,
-        duration_seconds=duration,
-        candidate_hash=candidate_hash,
-        tool_version=tool_version,
-        status=status,
-        output_tail=output_tail,
-        report_digests=digests,
-        junit=junit,
-        lint=lint,
-    )
+    Optional tasks run in a call of their own, so that a missing one cannot stop the others.
+    """
+    root = project_root.resolve()
+    evidence: dict[int, TaskExecutionEvidence] = {}
+    for required in (True, False):
+        group = [(i, pt) for i, pt in enumerate(planned) if pt.required is required]
+        if not group:
+            continue
+        names = list(dict.fromkeys(pt.task for _, pt in group))
+        command = ["./gradlew", *names, "--continue", *PLAIN_OUTPUT_FLAGS, "--no-daemon"]
+        timeouts = [pt.timeout_seconds for _, pt in group]
+        run = _run_gradle(root, command, max(max(timeouts), min(sum(timeouts), 3600)))
+        outcomes = parse_task_outcomes(run.output)
+        for i, pt in group:
+            evidence[i] = _collect_evidence(
+                root, pt, command, run, outcomes, candidate_hash, None
+            )
+        if run.exit_code and all(evidence[i].status in ("passed", "no_tests") for i, _ in group):
+            # Something else failed, for example a check that runs after the tests.
+            for i, _ in group:
+                evidence[i].status = "failed"
+                evidence[i].output_tail += "\nThe build failed outside the planned tasks."
+    return [evidence[i] for i in range(len(planned))]

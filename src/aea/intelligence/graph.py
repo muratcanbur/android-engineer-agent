@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aea.gradle_output import failure_reason
 from aea.paths import is_within_root
 
 _INCLUDE_CALL_RE = re.compile(r"\binclude\s*\(([^)]*)\)|\binclude\s+([^\n;]+)")
@@ -63,6 +65,9 @@ class ModuleGraphReport:
     unsupported_reasons: list[str] = field(default_factory=list)
     discovery_mode: str = "static_fallback"
     incomplete: bool = False
+    # Directories with a build file that static discovery could not tie to a module.
+    undiscovered_dirs: list[str] = field(default_factory=list)
+    live_query_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,11 +83,38 @@ class ModuleGraphReport:
             "unsupported_reasons": self.unsupported_reasons,
             "discovery_mode": self.discovery_mode,
             "incomplete": self.incomplete,
+            "undiscovered_dirs": self.undiscovered_dirs,
+            "live_query_error": self.live_query_error,
         }
 
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+
+
+# Settings that compute their modules instead of listing them.
+_DYNAMIC_INCLUDE_RE = re.compile(
+    r"forEach|fileTree|walk\(|walkTopDown|eachFile|eachDir|listFiles|\bfor\s*\("
+    r"|\binclude\b[^\n]*\$|\bapply\s*\(?\s*from\b"
+)
+_SETTINGS_NAMES = ("settings.gradle.kts", "settings.gradle")
+_BUILD_NAMES = ("build.gradle.kts", "build.gradle")
+_NOT_MODULE_DIRS = {"build", "build-logic", "buildSrc", "node_modules", "src"}
+
+
+def _undiscovered_module_dirs(root: Path, known_dirs: set[str]) -> list[str]:
+    """Return directories that look like modules but are not in known_dirs."""
+    found: list[str] = []
+    for current, dirs, files in os.walk(root):
+        here = Path(current)
+        if here != root and any(name in files for name in _SETTINGS_NAMES):
+            dirs.clear()  # a separate build
+            continue
+        dirs[:] = sorted(d for d in dirs if d not in _NOT_MODULE_DIRS and not d.startswith("."))
+        rel = here.relative_to(root).as_posix()
+        if rel != "." and rel not in known_dirs and any(name in files for name in _BUILD_NAMES):
+            found.append(rel)
+    return found
 
 
 def _strip_comments(text: str) -> str:
@@ -117,7 +149,7 @@ def _discover_included_modules(root: Path, uncertainties: list[str]) -> list[str
         if settings_path.exists():
             raw_text = _safe_read(settings_path)
             text = _strip_comments(raw_text)
-            if "forEach" in raw_text or "fileTree" in raw_text or "walk(" in raw_text:
+            if _DYNAMIC_INCLUDE_RE.search(text):
                 uncertainties.append(
                     f"Dynamic module inclusion detected in {name}; "
                     "static module list may be incomplete."
@@ -215,7 +247,8 @@ def _parse_variants(
     build_text: str,
 ) -> tuple[list[str], dict[str, list[str]], list[str], list[str]]:
     if kind in ("jvm_lib", "unknown"):
-        tasks = ["compileKotlin", "test"] if kind == "jvm_lib" else []
+        compile_task = "compileKotlin" if "kotlin" in build_text.lower() else "compileJava"
+        tasks = [compile_task, "test"] if kind == "jvm_lib" else []
         return [], {}, [], tasks
 
     build_types = {"debug", "release"}
@@ -410,7 +443,7 @@ def _select_gradle_executable(
 def _query_gradle_graph(
     root: Path,
     executable: str,
-    timeout_seconds: int = 120,
+    timeout_seconds: int = 300,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -423,7 +456,23 @@ def _query_gradle_graph(
         tmp.flush()
         try:
             res = subprocess.run(
-                [executable, "--init-script", tmp.name, "help", "--no-daemon", "-q"],
+                [
+                    executable,
+                    "--init-script",
+                    tmp.name,
+                    "help",
+                    "--no-daemon",
+                    "-q",
+                    # A configuration cache hit skips the init script, and on-demand
+                    # configuration skips modules. Properties, unlike flags, are ignored by
+                    # Gradle versions that do not know them.
+                    "-Dorg.gradle.configuration-cache=false",
+                    "-Dorg.gradle.unsafe.configuration-cache=false",
+                    "-Dorg.gradle.configureondemand=false",
+                    # Isolated projects need the cache and forbid reading other projects.
+                    "-Dorg.gradle.isolated-projects=false",
+                    "-Dorg.gradle.unsafe.isolated-projects=false",
+                ],
                 cwd=root,
                 capture_output=True,
                 text=True,
@@ -434,7 +483,14 @@ def _query_gradle_graph(
             return None, f"Live Gradle query failed ({exc}); falling back to static discovery."
 
     if res.returncode != 0:
-        return None, f"Live Gradle query exited {res.returncode}; falling back to static discovery."
+        from aea.verification.evidence import redact_secrets
+
+        reason = redact_secrets(failure_reason(res.stdout + "\n" + res.stderr))
+        return (
+            None,
+            f"Live Gradle query exited {res.returncode} ({reason}); "
+            "falling back to static discovery.",
+        )
 
     out = res.stdout
     start_marker = "__AEA_GRAPH_START__"
@@ -453,6 +509,16 @@ def _query_gradle_graph(
     if not isinstance(parsed, list):
         return None, "Unexpected Gradle graph payload; falling back to static discovery."
     return parsed, None
+
+
+_COMPILE_VARIANT_RE = re.compile(r"^compile([A-Z]\w*)JavaWithJavac$")
+_TEST_COMPONENTS = ("UnitTest", "AndroidTest", "TestFixtures", "ScreenshotTest")
+
+
+def _variants_from_tasks(tasks: list[str]) -> list[str]:
+    """Return the variants Gradle really has: some combinations may be disabled or reordered."""
+    names = [m.group(1) for t in tasks if (m := _COMPILE_VARIANT_RE.match(t))]
+    return sorted(n[0].lower() + n[1:] for n in names if not n.endswith(_TEST_COMPONENTS))
 
 
 def _compute_variants(
@@ -489,6 +555,7 @@ def discover_module_graph(
     root = project_root.resolve()
     uncertainties: list[str] = []
     unsupported: list[str] = []
+    live_query_error: str | None = None
 
     build_logic_dirs: list[str] = []
     convention_plugins: set[str] = set()
@@ -518,10 +585,12 @@ def discover_module_graph(
             trusted_repo_path=trusted_repo_path,
         )
         if exe_err:
+            live_query_error = exe_err
             uncertainties.append(exe_err)
         elif exe is not None:
             live_projects, query_err = _query_gradle_graph(root, exe)
             if query_err:
+                live_query_error = query_err
                 uncertainties.append(query_err)
             elif live_projects is not None:
                 modules: list[ModuleInfo] = []
@@ -533,7 +602,8 @@ def discover_module_graph(
                     mod_path = str(entry.get("path", ":"))
                     if non_root_exists and mod_path == ":" and entry.get("kind") == "unknown":
                         continue
-                    mod_dir = _module_dir(root, mod_path)
+                    rel_dir = str(entry.get("directory", "."))
+                    mod_dir = root / rel_dir
                     has_build_file = (
                         (mod_dir / "build.gradle.kts").exists()
                         or (mod_dir / "build.gradle").exists()
@@ -541,7 +611,6 @@ def discover_module_graph(
                     has_children = any(p.startswith(mod_path + ":") for p in all_paths)
                     if entry.get("kind") == "unknown" and not has_build_file and has_children:
                         continue
-                    rel_dir = str(entry.get("directory", "."))
                     kind = str(entry.get("kind", "unknown"))
                     deps = sorted(str(d) for d in entry.get("dependencies", []) if d)
                     build_types = sorted(str(b) for b in entry.get("build_types", []))
@@ -550,9 +619,10 @@ def discover_module_graph(
                         str(k): sorted(str(v) for v in vals)
                         for k, vals in sorted(raw_flavors.items())
                     }
-                    variants = _compute_variants(build_types, flavors)
                     tasks = [str(t) for t in entry.get("tasks", [])]
-                    mod_dir = _module_dir(root, mod_path)
+                    variants = _variants_from_tasks(tasks) or _compute_variants(
+                        build_types, flavors
+                    )
                     src_dir = mod_dir / "src"
                     source_sets = (
                         sorted(p.name for p in src_dir.iterdir() if p.is_dir())
@@ -687,6 +757,10 @@ def discover_module_graph(
     for k in reverse_edges:
         reverse_edges[k] = sorted(set(reverse_edges[k]))
 
+    undiscovered: list[str] = []
+    if any(u.startswith("Dynamic module inclusion") for u in uncertainties):
+        undiscovered = _undiscovered_module_dirs(root, {m.directory for m in modules})
+
     cycles = _detect_cycles(edges)
     is_incomplete = bool(
         uncertainties
@@ -707,4 +781,6 @@ def discover_module_graph(
         unsupported_reasons=sorted(set(unsupported)),
         discovery_mode="static_fallback",
         incomplete=is_incomplete,
+        undiscovered_dirs=undiscovered,
+        live_query_error=live_query_error,
     )

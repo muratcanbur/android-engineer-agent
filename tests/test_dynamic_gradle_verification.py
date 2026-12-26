@@ -78,7 +78,8 @@ def test_unknown_module_type_blocks_gradle_gate(tmp_path: Path) -> None:
 
     res = run_gradle_gate(tmp_path)
     assert not res.passed
-    assert res.status == "blocked"
+    assert res.status == "incomplete"
+    assert ":feature" in res.summary
 
 
 @pytest.mark.skipif(not shutil.which("gradle"), reason="System gradle not installed")
