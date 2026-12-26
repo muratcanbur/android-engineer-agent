@@ -90,3 +90,49 @@ def test_untracked_weakened_test_blocks_implement(tmp_path: Path) -> None:
     assert st.status == RunStatus.BLOCKED
     by_gate = {r.gate: r for r in results}
     assert by_gate["conventions"].passed is False
+
+
+def test_rejected_or_unapproved_wrapper_never_executes_in_all_entry_points(
+    tmp_path: Path,
+) -> None:
+    from aea.gates import run_all_gates, run_gates_for_stage
+
+    _init_repo(tmp_path, with_gradlew=True)
+    sentinel = tmp_path / "SENTINEL_EXECUTED"
+    gw = tmp_path / "gradlew"
+    gw.write_text(f"#!/bin/sh\ntouch {sentinel}\nexit 0\n", encoding="utf-8")
+    gw.chmod(0o755)
+
+    # 1. Standalone run_gradle_gate must refuse unapproved modified wrapper
+    res_standalone = run_gradle_gate(tmp_path)
+    assert not res_standalone.passed
+    assert not sentinel.exists()
+
+    # 2. run_all_gates must stop before Gradle when authority fails
+    results_all = run_all_gates(tmp_path)
+    assert not sentinel.exists()
+    assert not any(r.gate == "gradle" and r.passed for r in results_all)
+
+    # 3. run_gates_for_stage(VERIFY) must stop before Gradle when security fails
+    # Restore gradlew to clean committed version, but add a secret in Main.kt
+    subprocess.run(["git", "checkout", "--", "gradlew"], cwd=tmp_path, check=True)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "Main.kt").write_text(
+        'val api_key = "sk_live_1234567890abcdef"\n', encoding="utf-8"
+    )
+    gw.write_text(f"#!/bin/sh\ntouch {sentinel}\nexit 0\n", encoding="utf-8")
+    # Even if gradlew were approved, security failure must stop before Gradle
+    results_verify = run_gates_for_stage(
+        Stage.VERIFY,
+        tmp_path,
+        run_dir=tmp_path / ".aea" / "runs" / "r1",
+        approvals=["gradlew"],
+    )
+    assert not sentinel.exists()
+    assert not any(r.gate == "gradle" and r.passed for r in results_verify)
+
+    # 4. Approved safe wrapper with clean security/authority CAN execute
+    (tmp_path / "src" / "Main.kt").write_text("fun main() {}\n", encoding="utf-8")
+    res_approved = run_gradle_gate(tmp_path, approvals=["gradlew"])
+    assert res_approved.passed
+    assert sentinel.exists()

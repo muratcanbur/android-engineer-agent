@@ -6,7 +6,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from aea.gates.authority_gate import run_authority_gate
+from aea.gates.security_gate import run_security_gate
 from aea.models import Finding, GateResult
+from aea.paths import is_within_root
+from aea.snapshot import ChangeSnapshot
 
 
 def _has_connected_device() -> bool:
@@ -25,6 +29,9 @@ def run_gradle_gate(
     with_device: bool = False,
     timeout_seconds: int = 600,
     allow_missing_wrapper: bool = False,
+    approvals: list[str] | None = None,
+    snapshot: ChangeSnapshot | None = None,
+    trusted_repo_path: Path | None = None,
 ) -> GateResult:
     """Run ./gradlew verification tasks in the worktree (fails closed if wrapper missing)."""
     gradlew = worktree_path / "gradlew"
@@ -51,6 +58,54 @@ def run_gradle_gate(
             ],
             evidence={"gradlew_present": False},
         )
+
+    if not is_within_root(gradlew, worktree_path):
+        return GateResult(
+            gate="gradle",
+            passed=False,
+            status="blocked",
+            summary="Gradle wrapper resolves outside worktree; execution blocked.",
+            findings=[
+                Finding(
+                    severity="error",
+                    message="Unsafe ./gradlew symlink outside worktree.",
+                    rule="gradle.unsafe_wrapper",
+                )
+            ],
+            evidence={"blocked_by_safety_gate": True},
+        )
+
+    git_check = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=worktree_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if git_check.returncode == 0:
+        auth_res = run_authority_gate(
+            worktree_path,
+            approvals=approvals,
+            snapshot=snapshot,
+            trusted_repo_path=trusted_repo_path,
+        )
+        sec_res = run_security_gate(worktree_path, snapshot=snapshot)
+        if not auth_res.passed or not sec_res.passed:
+            reasons = [r.summary for r in (auth_res, sec_res) if not r.passed]
+            return GateResult(
+                gate="gradle",
+                passed=False,
+                status="blocked",
+                summary="Gradle execution blocked by safety gate: " + "; ".join(reasons),
+                findings=[
+                    Finding(
+                        severity="error",
+                        message="; ".join(reasons),
+                        rule="gradle.safety_gate_blocked",
+                    )
+                ],
+                evidence={"blocked_by_safety_gate": True},
+            )
 
     selected_tasks = list(tasks or ["assembleDebug", "testDebugUnitTest", "lintDebug"])
     if (

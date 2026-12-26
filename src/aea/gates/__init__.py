@@ -51,16 +51,34 @@ def run_gates_for_stage(
         ]
 
     if stage == Stage.VERIFY:
+        auth_res = run_authority_gate(
+            worktree_path,
+            approvals=approvals,
+            snapshot=snapshot,
+            trusted_repo_path=trusted_repo_path,
+        )
+        sec_res = run_security_gate(worktree_path, snapshot=snapshot)
+        conv_res = run_conventions_gate(worktree_path, snapshot=snapshot)
+        if not auth_res.passed or not sec_res.passed:
+            blocked_gradle = GateResult(
+                gate="gradle",
+                passed=False,
+                status="blocked",
+                summary="Blocked before Gradle execution: safety gates failed.",
+                evidence={"blocked_by_safety_gate": True},
+            )
+            return [auth_res, sec_res, conv_res, blocked_gradle]
         return [
-            run_authority_gate(
+            auth_res,
+            sec_res,
+            conv_res,
+            run_gradle_gate(
                 worktree_path,
+                with_device=with_device,
                 approvals=approvals,
                 snapshot=snapshot,
                 trusted_repo_path=trusted_repo_path,
             ),
-            run_security_gate(worktree_path, snapshot=snapshot),
-            run_conventions_gate(worktree_path, snapshot=snapshot),
-            run_gradle_gate(worktree_path, with_device=with_device),
             run_spec_gate(
                 worktree_path,
                 run_dir=run_dir,
@@ -91,16 +109,34 @@ def run_all_gates(
     snapshot: ChangeSnapshot | None = None,
     trusted_repo_path: Path | None = None,
 ) -> list[GateResult]:
-    """Run the full verification gate suite."""
+    """Run the full verification gate suite, stopping before Gradle if safety gates fail."""
+    auth_res = run_authority_gate(
+        worktree_path,
+        approvals=approvals or [],
+        snapshot=snapshot,
+        trusted_repo_path=trusted_repo_path,
+    )
+    sec_res = run_security_gate(worktree_path, snapshot=snapshot)
+    conv_res = run_conventions_gate(worktree_path, snapshot=snapshot)
+    if not auth_res.passed or not sec_res.passed:
+        blocked_gradle = GateResult(
+            gate="gradle",
+            passed=False,
+            status="blocked",
+            summary="Blocked before Gradle execution: safety gates failed.",
+            evidence={"blocked_by_safety_gate": True},
+        )
+        return [auth_res, sec_res, conv_res, blocked_gradle]
     return [
-        run_authority_gate(
+        auth_res,
+        sec_res,
+        conv_res,
+        run_gradle_gate(
             worktree_path,
-            approvals=approvals or [],
+            with_device=with_device,
+            approvals=approvals,
             snapshot=snapshot,
             trusted_repo_path=trusted_repo_path,
         ),
-        run_security_gate(worktree_path, snapshot=snapshot),
-        run_conventions_gate(worktree_path, snapshot=snapshot),
-        run_gradle_gate(worktree_path, with_device=with_device),
         run_spec_gate(worktree_path, run_dir=run_dir, artifacts=artifacts or {}),
     ]
