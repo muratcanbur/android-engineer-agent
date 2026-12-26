@@ -31,6 +31,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 - **Trusted Operator TTY Only**: `python3 -m aea approve <run_id>` requires an interactive TTY (`sys.stdin.isatty()`). MCP `aea_approve` always fails closed.
 - **Untrusted Repo Conventions**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` are tagged `untrusted_repo_data` and never override AEA security or authority gates.
 - **Immutable Canonical Delivery**: Candidate snapshots compute a canonical Git `tree_sha` from the working tree via an isolated temporary index (preserving file modes and symlinks while ignoring `.git/index` and `assume-unchanged` flags); `deliver` commits that exact tree directly with `git commit-tree` (bypassing commit hooks and staged index divergence) and verifies `HEAD^{tree}` matches the verified and reviewed tree before marking `completed`.
+- **Immutable Stage Artifacts**: Submitted stage artifacts (`spec`, `design`, `verify`, `review`, etc.) are bound by SHA-256 digest (and `candidate_hash` for verification/review); post-submission tampering invalidates downstream stages and requires rework from the modified stage.
 
 ## 3. CLI & MCP Reference
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,50 @@ from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolv
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _hash_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _verify_recorded_artifacts(
+    repo_path: Path,
+    state: RunState,
+    snapshot: ChangeSnapshot | None = None,
+) -> None:
+    """Verify previously submitted stage artifacts match their recorded SHA-256 digests."""
+    flow = stages_for_size(state.size)
+    for idx, s in enumerate(flow):
+        rec = state.artifact_records.get(s.value)
+        if not rec:
+            continue
+        art_path = Path(rec.get("path", ""))
+        expected_sha = rec.get("sha256", "")
+        expected_cand = rec.get("candidate_hash", "")
+        digest_ok = (
+            bool(expected_sha) and art_path.is_file() and _hash_file(art_path) == expected_sha
+        )
+        cand_ok = True
+        if snapshot is not None and expected_cand and s in (Stage.VERIFY, Stage.REVIEW):
+            cand_ok = expected_cand == snapshot.candidate_hash
+        if not (digest_ok and cand_ok):
+            for ds in flow[idx:]:
+                if ds.value in state.completed_stages:
+                    state.completed_stages.remove(ds.value)
+                state.artifact_records.pop(ds.value, None)
+                state.artifacts.pop(ds.value, None)
+            if Stage.VERIFY in flow[idx:]:
+                state.verified_candidate_hash = ""
+            if Stage.REVIEW in flow[idx:]:
+                state.review_verdict = None
+                state.review_record = {}
+            state.current_stage = s
+            state.status = RunStatus.BLOCKED
+            save_run(repo_path, state)
+            raise ValueError(
+                f"Stage '{s.value}' artifact modified or missing after submission; "
+                "downstream stages invalidated."
+            )
 
 
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -365,6 +410,7 @@ def escalate_run(
             ):
                 if s in state.completed_stages:
                     state.completed_stages.remove(s)
+                state.artifact_records.pop(s, None)
             state.review_verdict = None
         if reason:
             state.gate_history.setdefault("escalation", []).append(
@@ -395,8 +441,15 @@ def _submit_stage_locked(
         )
 
     _validate_stage_artifact(state, stage, artifact_path, review_verdict)
+    effective_artifact: Path | None = None
     if artifact_path is not None:
-        state.artifacts[stage.value] = str(artifact_path.resolve())
+        effective_artifact = artifact_path.resolve()
+        state.artifacts[stage.value] = str(effective_artifact)
+    elif stage == Stage.VERIFY:
+        default_verify = run_dir_for(repo_path, run_id) / "verify.json"
+        if default_verify.exists():
+            effective_artifact = default_verify.resolve()
+            state.artifacts[stage.value] = str(effective_artifact)
 
     if stage == Stage.IMPLEMENT:
         state.implementer_id = implementer_id.strip() or "aea-implementer"
@@ -418,6 +471,8 @@ def _submit_stage_locked(
             base_sha=state.base_sha,
             repo_identity=state.repo_identity,
         )
+
+    _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
 
     effective_approvals = _valid_approved_paths(state, snapshot)
     results = run_gates_for_stage(
@@ -451,6 +506,8 @@ def _submit_stage_locked(
         state.review_record = {}
         state.verified_candidate_hash = ""
         state.artifacts.pop("verify", None)
+        state.artifact_records.pop("verify", None)
+        state.artifact_records.pop("review", None)
         for s in (Stage.IMPLEMENT.value, Stage.VERIFY.value, Stage.REVIEW.value):
             if s in state.completed_stages:
                 state.completed_stages.remove(s)
@@ -497,6 +554,15 @@ def _submit_stage_locked(
             "reviewed_at": _now_iso(),
         }
 
+    if effective_artifact is not None and effective_artifact.is_file():
+        state.artifact_records[stage.value] = {
+            "path": str(effective_artifact),
+            "sha256": _hash_file(effective_artifact),
+            "stage": stage.value,
+            "candidate_hash": snapshot.candidate_hash if snapshot else "",
+            "recorded_at": _now_iso(),
+        }
+
     state.status = RunStatus.IN_PROGRESS
     if stage.value not in state.completed_stages:
         state.completed_stages.append(stage.value)
@@ -521,6 +587,7 @@ def build_review_packet(repo_path: Path, run_id: str) -> dict[str, Any]:
         base_sha=state.base_sha,
         repo_identity=state.repo_identity,
     )
+    _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
 
     spec_text = ""
     if "spec" in state.artifacts and Path(state.artifacts["spec"]).exists():
@@ -582,6 +649,7 @@ def _deliver_run_locked(
         state.status = RunStatus.BLOCKED
         save_run(repo_path, state)
         raise ValueError("Candidate changed after review; delivery blocked.")
+    _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
 
     for gate_stage in (Stage.VERIFY.value, Stage.REVIEW.value):
         for gate_entry in state.gate_history.get(gate_stage, []):
