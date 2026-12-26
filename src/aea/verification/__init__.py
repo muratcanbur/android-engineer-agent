@@ -1,5 +1,12 @@
 """Dynamic Android verification planning, structured evidence, scanners, and AC validation."""
 
+from aea.verification.device import (
+    DeviceTarget,
+    InstrumentedVerificationResult,
+    discover_devices,
+    run_instrumented_verification,
+    select_device,
+)
 from aea.verification.evidence import (
     JUnitSummary,
     LintSummary,
@@ -13,6 +20,8 @@ from aea.verification.planner import PlannedTask, VerificationPlan, build_verifi
 from aea.verification.scanners import ScannerFinding, ScannerReport, run_project_scanners
 
 __all__ = [
+    "DeviceTarget",
+    "InstrumentedVerificationResult",
     "JUnitSummary",
     "LintSummary",
     "PlannedTask",
@@ -21,9 +30,12 @@ __all__ = [
     "TaskExecutionEvidence",
     "VerificationPlan",
     "build_verification_plan",
+    "discover_devices",
     "execute_planned_task",
     "parse_junit_reports",
     "parse_lint_reports",
     "redact_secrets",
+    "run_instrumented_verification",
     "run_project_scanners",
+    "select_device",
 ]
