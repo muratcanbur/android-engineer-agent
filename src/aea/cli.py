@@ -27,6 +27,7 @@ from aea.intelligence import (
 from aea.mcp_server import run_stdio_mcp
 from aea.models import Stage, TaskSize
 from aea.snapshot import capture_snapshot, resolve_git_identity
+from aea.verification.evidence import redact_secrets
 from aea.workflow import (
     approve_paths,
     build_review_packet,
@@ -199,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
                 attestation=args.attestation,
             )
         except Exception as exc:  # noqa: BLE001
-            _print_json({"error": str(exc), "status": "rejected"})
+            _print_json({"error": redact_secrets(str(exc)), "status": "rejected"})
             return 1
         _print_json(state.to_dict())
         return 0
@@ -216,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 review_attestation=args.review_attestation,
             )
         except Exception as exc:  # noqa: BLE001
-            _print_json({"error": str(exc), "status": "rejected"})
+            _print_json({"error": redact_secrets(str(exc)), "status": "rejected"})
             return 1
         _print_json({"state": state.to_dict(), "gates": [r.to_dict() for r in results]})
         if state.status.value == "awaiting_approval":
@@ -251,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             state = deliver_run(repo, args.run_id, commit_message=args.message)
         except Exception as exc:  # noqa: BLE001
-            _print_json({"error": str(exc), "status": "rejected"})
+            _print_json({"error": redact_secrets(str(exc)), "status": "rejected"})
             return 1
         _print_json(state.to_dict())
         return 0

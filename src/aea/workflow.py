@@ -34,6 +34,7 @@ from aea.models import (
     stages_for_size,
 )
 from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolve_git_identity
+from aea.verification.evidence import redact_secrets, redact_structure
 
 
 def _now_iso() -> str:
@@ -247,6 +248,8 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
 def save_run(repo_path: Path, state: RunState) -> None:
     validate_run_id(state.run_id)
     state.updated_at = _now_iso()
+    if state.gate_history:
+        state.gate_history = redact_structure(state.gate_history)
     if state.trust_mode == "enforced":
         secret = _load_authority_secret()
         if not secret:
@@ -934,7 +937,7 @@ def _deliver_run_locked(
         lines.append(f"### Stage `{stage_name}`")
         for g in gates:
             lines.append(f"- **{g['gate']}**: `{g['status']}` — {g['summary']}")
-    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report_path.write_text(redact_secrets("\n".join(lines) + "\n"), encoding="utf-8")
 
     state.artifacts["report"] = str(report_path)
     if Stage.DELIVER.value not in state.completed_stages:

@@ -13,7 +13,7 @@ from aea.intelligence.impact import analyze_change_impact
 from aea.models import Finding, GateResult
 from aea.paths import is_within_root
 from aea.snapshot import ChangeSnapshot
-from aea.verification.evidence import execute_planned_task
+from aea.verification.evidence import execute_planned_task, redact_secrets
 from aea.verification.planner import build_verification_plan
 
 
@@ -243,12 +243,13 @@ def run_gradle_gate(
             check=False,
         )
     except OSError as exc:
+        err_msg = redact_secrets(str(exc))
         return GateResult(
             gate="gradle",
             passed=False,
             status="unavailable",
-            summary=f"Failed to execute ./gradlew: {exc}",
-            findings=[Finding(severity="error", message=str(exc), rule="gradle.exec_error")],
+            summary=f"Failed to execute ./gradlew: {err_msg}",
+            findings=[Finding(severity="error", message=err_msg, rule="gradle.exec_error")],
             evidence={"tasks": selected_tasks},
         )
     except subprocess.TimeoutExpired:
@@ -268,7 +269,7 @@ def run_gradle_gate(
         )
 
     if res.returncode != 0:
-        tail = "\n".join((res.stdout + "\n" + res.stderr).splitlines()[-40:])
+        tail = redact_secrets("\n".join((res.stdout + "\n" + res.stderr).splitlines()[-40:]))
         return GateResult(
             gate="gradle",
             passed=False,
