@@ -37,6 +37,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 - **Fail-Closed Gate Execution**: `authority` and `security` gates always execute before `./gradlew`; any authority/security failure or unapproved wrapper modification blocks Gradle execution across both workflow stages and standalone gate invocations.
 - **Dynamic Planner-Wired Gradle Verification**: `gradle_gate` uses `discover_module_graph`, `analyze_change_impact`, and `build_verification_plan` to run affected JVM (`:module:test`) and Android variant/flavor tasks rather than hard-coded debug tasks, validating fresh non-empty JUnit and Lint reports.
 - **Engine-Bound Acceptance Criteria**: `spec_gate` delegates to `ac_validator.validate_acceptance_evidence`, binding `verify.json` to `candidate_hash`, `spec_digest`, and engine-generated `task_evidences` / JUnit test IDs, while requiring external authority attestation for `manual_exception` entries in enforced mode.
+- **Sensitive Output Redaction**: Command output tails, persisted `gate_history` in `state.json`/`state.json.bak`, `report.md`, and surfaced CLI errors are redacted via `redact_secrets` before persistence or display.
 
 ## 3. CLI & MCP Reference
 

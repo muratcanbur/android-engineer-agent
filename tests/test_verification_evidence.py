@@ -219,3 +219,48 @@ def test_missing_zero_executed_and_stale_reports_fail_closed(
     gw.chmod(0o755)
     ev_lint_ok = execute_planned_task(tmp_path, lint_task, candidate_hash="c1")
     assert ev_lint_ok.status == "passed"
+
+
+def test_failing_task_secret_is_redacted_in_state_backup_artifacts_and_cli_errors(
+    tmp_path: Path, capsys
+) -> None:
+    import subprocess
+
+    from aea.cli import main as cli_main
+    from aea.models import Stage, TaskSize
+    from aea.workflow import run_dir_for, start_run, submit_stage
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "aea@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "AEA Test"], cwd=tmp_path, check=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Main.kt").write_text("fun main() {}\n", encoding="utf-8")
+    gw = tmp_path / "gradlew"
+    gw.write_text(
+        "#!/bin/sh\n"
+        'echo "Authorization: Bearer supersecret987654"\n'
+        'echo "AWS=AKIAIOSFODNN7EXAMPLE"\n'
+        'echo "compile error in Main.kt:12" >&2\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    gw.chmod(0o755)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    state = start_run("Redaction", repo_path=tmp_path, size=TaskSize.TRIVIAL)
+    submit_stage(tmp_path, state.run_id, Stage.UNDERSTAND)
+    submit_stage(tmp_path, state.run_id, Stage.IMPLEMENT)
+
+    rc = cli_main(["--repo", str(tmp_path), "submit", state.run_id, "--stage", "verify"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "supersecret987654" not in out
+    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    assert "compile error in Main.kt:12" in out
+
+    rdir = run_dir_for(tmp_path, state.run_id)
+    for fname in ("state.json", "state.json.bak"):
+        txt = (rdir / fname).read_text(encoding="utf-8")
+        assert "supersecret987654" not in txt
+        assert "AKIAIOSFODNN7EXAMPLE" not in txt
