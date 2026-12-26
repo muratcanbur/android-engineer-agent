@@ -42,19 +42,19 @@ def _setup_standard_to_implement(repo: Path) -> tuple[str, Path]:
     return state.run_id, rdir
 
 
-def _write_verify_json(rdir: Path, criteria: list[str]) -> Path:
+def _write_verify_json(
+    rdir: Path, criteria: list[str], candidate_hash: str = ""
+) -> Path:
     vj = rdir / "verify.json"
-    vj.write_text(
-        json.dumps(
-            {
-                "criteria_evidence": {
-                    c: {"type": "command", "ref": "./gradlew test", "passed": True}
-                    for c in criteria
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    payload: dict[str, object] = {
+        "criteria_evidence": {
+            c: {"type": "command", "ref": "./gradlew test", "passed": True}
+            for c in criteria
+        }
+    }
+    if candidate_hash:
+        payload["candidate_hash"] = candidate_hash
+    vj.write_text(json.dumps(payload), encoding="utf-8")
     return vj
 
 
@@ -66,8 +66,16 @@ def test_edited_spec_and_removed_ac_invalidates_downstream_and_allows_rework(
     spec = rdir / "spec.md"
 
     # Tamper spec.md after DESIGN by removing AC-2
+    from aea.snapshot import capture_snapshot
+
+    st_cur = load_run(tmp_path, run_id)
+    cand = capture_snapshot(
+        Path(st_cur.worktree_path),
+        base_sha=st_cur.base_sha,
+        repo_identity=st_cur.repo_identity,
+    ).candidate_hash
     spec.write_text("- AC-1: Feature works\n", encoding="utf-8")
-    vj = _write_verify_json(rdir, ["AC-1"])
+    vj = _write_verify_json(rdir, ["AC-1"], candidate_hash=cand)
 
     with pytest.raises(ValueError, match="artifact.*modified|invalidated"):
         submit_stage(tmp_path, run_id, Stage.VERIFY, artifact_path=vj)
@@ -97,13 +105,21 @@ def test_edited_spec_and_removed_ac_invalidates_downstream_and_allows_rework(
 
 
 def test_substituted_verify_evidence_invalidates_verify(tmp_path: Path) -> None:
+    from aea.snapshot import capture_snapshot
+
     _init_repo(tmp_path)
     run_id, rdir = _setup_standard_to_implement(tmp_path)
-    vj = _write_verify_json(rdir, ["AC-1", "AC-2"])
+    st_cur = load_run(tmp_path, run_id)
+    cand = capture_snapshot(
+        Path(st_cur.worktree_path),
+        base_sha=st_cur.base_sha,
+        repo_identity=st_cur.repo_identity,
+    ).candidate_hash
+    vj = _write_verify_json(rdir, ["AC-1", "AC-2"], candidate_hash=cand)
     submit_stage(tmp_path, run_id, Stage.VERIFY, artifact_path=vj)
 
     # Substitute verify.json after VERIFY
-    _write_verify_json(rdir, ["AC-1"])
+    _write_verify_json(rdir, ["AC-1"], candidate_hash=cand)
     review_md = rdir / "review.md"
     review_md.write_text("LGTM\n", encoding="utf-8")
 
@@ -124,9 +140,17 @@ def test_substituted_verify_evidence_invalidates_verify(tmp_path: Path) -> None:
 
 
 def test_changed_review_artifact_blocks_delivery(tmp_path: Path) -> None:
+    from aea.snapshot import capture_snapshot
+
     _init_repo(tmp_path)
     run_id, rdir = _setup_standard_to_implement(tmp_path)
-    vj = _write_verify_json(rdir, ["AC-1", "AC-2"])
+    st_cur = load_run(tmp_path, run_id)
+    cand = capture_snapshot(
+        Path(st_cur.worktree_path),
+        base_sha=st_cur.base_sha,
+        repo_identity=st_cur.repo_identity,
+    ).candidate_hash
+    vj = _write_verify_json(rdir, ["AC-1", "AC-2"], candidate_hash=cand)
     submit_stage(tmp_path, run_id, Stage.VERIFY, artifact_path=vj)
 
     review_md = rdir / "review.md"

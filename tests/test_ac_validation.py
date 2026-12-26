@@ -146,3 +146,166 @@ def test_real_android_fixture_positive_and_deliberately_failing(tmp_path: Path) 
     res = validate_acceptance_evidence(spec, verify, expected_candidate_hash="sample-cand")
     assert res.passed is False
     assert any(f.rule == "spec.uncovered_criterion" for f in res.findings)
+
+
+def test_spec_gate_uses_engine_evidence_and_blocks_fake_refs_and_forged_exceptions(
+    tmp_path: Path,
+) -> None:
+    from aea.gates.spec_gate import run_spec_gate
+    from aea.snapshot import ChangeSnapshot
+
+    rdir = tmp_path / ".aea" / "runs" / "r1"
+    rdir.mkdir(parents=True)
+    spec = rdir / "spec.md"
+    spec.write_text("- AC-1: Calc adds\n", encoding="utf-8")
+    spec_digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+
+    # Create real JUnit XML report in worktree
+    junit_dir = tmp_path / "core" / "data" / "build" / "test-results" / "test"
+    junit_dir.mkdir(parents=True)
+    junit_xml = junit_dir / "TEST-com.ex.CalcTest.xml"
+    junit_bytes = (
+        b'<testsuite name="com.ex.CalcTest" tests="1" failures="0" errors="0" skipped="0">'
+        b'<testcase classname="com.ex.CalcTest" name="adds"/>'
+        b"</testsuite>"
+    )
+    junit_xml.write_bytes(junit_bytes)
+    junit_sha = hashlib.sha256(junit_bytes).hexdigest()
+
+    engine_evs = [
+        {
+            "task": ":core:data:test",
+            "status": "passed",
+            "candidate_hash": "cand-real",
+            "report_digests": {
+                "core/data/build/test-results/test/TEST-com.ex.CalcTest.xml": junit_sha
+            },
+            "junit": {
+                "tests": 1,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "status": "executed_passed",
+                "report_files": ["core/data/build/test-results/test/TEST-com.ex.CalcTest.xml"],
+            },
+        }
+    ]
+    snap = ChangeSnapshot(
+        base_sha="base",
+        repo_identity="/repo",
+        worktree_path=str(tmp_path),
+        changed_files=(),
+        deleted_files=(),
+        renamed_files=(),
+        untracked_files=(),
+        diff_text="",
+        tree_sha="cand-real",
+        candidate_hash="cand-real",
+    )
+
+    verify = rdir / "verify.json"
+
+    # 1. Nonexistent test ID against engine evidence MUST fail
+    verify.write_text(
+        json.dumps(
+            {
+                "candidate_hash": "cand-real",
+                "spec_digest": spec_digest,
+                "criteria_evidence": {
+                    "AC-1": {
+                        "type": "gradle_test",
+                        "ref": "com.fake.NonExistentTest#nope",
+                        "passed": True,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_fake_ref = run_spec_gate(
+        tmp_path,
+        run_dir=rdir,
+        require_spec=True,
+        snapshot=snap,
+        engine_task_evidences=engine_evs,
+    )
+    assert not res_fake_ref.passed
+
+    # 2. Wrong candidate_hash MUST fail
+    verify.write_text(
+        json.dumps(
+            {
+                "candidate_hash": "cand-wrong",
+                "criteria_evidence": {
+                    "AC-1": {"type": "gradle_test", "ref": "com.ex.CalcTest#adds", "passed": True}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_wrong_hash = run_spec_gate(
+        tmp_path,
+        run_dir=rdir,
+        require_spec=True,
+        snapshot=snap,
+        engine_task_evidences=engine_evs,
+    )
+    assert not res_wrong_hash.passed
+
+    # 3. Forged manual_exception without verified authority in enforced mode MUST fail
+    verify.write_text(
+        json.dumps(
+            {
+                "candidate_hash": "cand-real",
+                "criteria_evidence": {
+                    "AC-1": {
+                        "type": "manual_exception",
+                        "passed": True,
+                        "provenance": "self",
+                        "scope": "all",
+                        "approved_by": "aea-implementer",
+                        "reason": "skip",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_forged_exc = run_spec_gate(
+        tmp_path,
+        run_dir=rdir,
+        require_spec=True,
+        snapshot=snap,
+        engine_task_evidences=engine_evs,
+        trust_mode="enforced",
+        authority_secret="secret-key-123",
+    )
+    assert not res_forged_exc.passed
+
+    # 4. Real executed test ID with matching candidate_hash & spec_digest PASSES
+    verify.write_text(
+        json.dumps(
+            {
+                "candidate_hash": "cand-real",
+                "spec_digest": spec_digest,
+                "criteria_evidence": {
+                    "AC-1": {
+                        "type": "gradle_test",
+                        "ref": "com.ex.CalcTest#adds",
+                        "passed": True,
+                        "report_path": "core/data/build/test-results/test/TEST-com.ex.CalcTest.xml",
+                        "report_sha256": junit_sha,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_ok = run_spec_gate(
+        tmp_path,
+        run_dir=rdir,
+        require_spec=True,
+        snapshot=snap,
+        engine_task_evidences=engine_evs,
+    )
+    assert res_ok.passed, res_ok.summary

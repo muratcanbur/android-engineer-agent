@@ -68,22 +68,25 @@ def run_gates_for_stage(
                 evidence={"blocked_by_safety_gate": True},
             )
             return [auth_res, sec_res, conv_res, blocked_gradle]
+        gradle_res = run_gradle_gate(
+            worktree_path,
+            with_device=with_device,
+            approvals=approvals,
+            snapshot=snapshot,
+            trusted_repo_path=trusted_repo_path,
+        )
         return [
             auth_res,
             sec_res,
             conv_res,
-            run_gradle_gate(
-                worktree_path,
-                with_device=with_device,
-                approvals=approvals,
-                snapshot=snapshot,
-                trusted_repo_path=trusted_repo_path,
-            ),
+            gradle_res,
             run_spec_gate(
                 worktree_path,
                 run_dir=run_dir,
                 artifacts=artifacts,
                 require_spec=require_spec,
+                snapshot=snapshot,
+                engine_task_evidences=gradle_res.evidence.get("task_evidences"),
             ),
         ]
 
@@ -127,16 +130,23 @@ def run_all_gates(
             evidence={"blocked_by_safety_gate": True},
         )
         return [auth_res, sec_res, conv_res, blocked_gradle]
+    gradle_res = run_gradle_gate(
+        worktree_path,
+        with_device=with_device,
+        approvals=approvals,
+        snapshot=snapshot,
+        trusted_repo_path=trusted_repo_path,
+    )
     return [
         auth_res,
         sec_res,
         conv_res,
-        run_gradle_gate(
+        gradle_res,
+        run_spec_gate(
             worktree_path,
-            with_device=with_device,
-            approvals=approvals,
+            run_dir=run_dir,
+            artifacts=artifacts or {},
             snapshot=snapshot,
-            trusted_repo_path=trusted_repo_path,
+            engine_task_evidences=gradle_res.evidence.get("task_evidences"),
         ),
-        run_spec_gate(worktree_path, run_dir=run_dir, artifacts=artifacts or {}),
     ]
