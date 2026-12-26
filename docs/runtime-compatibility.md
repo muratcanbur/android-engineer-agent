@@ -1,0 +1,20 @@
+# Runtime Compatibility Matrix & Adapter Lifecycle (`AEA-04-04`)
+
+## Supported Runtimes & Parity Matrix
+
+| Capability | Claude Code (`2.1.x`) | Codex (`0.180.x`) | Antigravity |
+| :--- | :--- | :--- | :--- |
+| Canonical skills (`suite/skills/`) | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` |
+| Workflows (`suite/workflows/`) | `.claude/commands/` | `.codex/workflows/` | `.agents/workflows/` |
+| Role / subagent definitions | `.claude/agents/*.md` (native) | Inlined in `AGENTS.md` | `agents/*.md` + `invoke_subagent` |
+| Project instructions | `CLAUDE.md` | `AGENTS.md` | `GEMINI.md` |
+| Pre-edit authority hook | `.claude/settings.json` (`PreToolUse`) | Not native (CLI/MCP enforced) | Not native (CLI/MCP enforced) |
+| Stdio MCP server | `.mcp.json` (`python3 -m aea mcp`) | `config.toml` / CLI | MCP config (`python3 -m aea mcp`) |
+| Human approval boundary | TTY-only `aea approve` | TTY-only `aea approve` | TTY-only `aea approve` |
+
+## Install, Upgrade, and Uninstall Lifecycle
+
+- **Install**: `python3 -m aea install --target <antigravity|claude|codex|all> --scope <project|global> --on-conflict merge`
+- **Upgrade**: Re-running `install --on-conflict merge` updates AEA-managed blocks/files while preserving user-authored sections in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/settings.json`, and `.codex/config.toml`.
+- **Uninstall**: `python3 -m aea uninstall --scope <project|global>` removes only AEA-managed files recorded in the install manifest and leaves user files untouched.
+- **MCP Registration**: Register `{"command": "python3", "args": ["-m", "aea", "mcp"]}` in your runtime's MCP config.
