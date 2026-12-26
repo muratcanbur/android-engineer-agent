@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import tomllib
 from pathlib import Path
 
 
@@ -43,6 +44,20 @@ def _build_agents_md(suite_dir: Path) -> str:
     return "\n".join(sections)
 
 
+def _merge_codex_config(existing_text: str | None) -> str:
+    """Ensure approval_policy is set at root table while preserving existing user TOML."""
+    if not existing_text or not existing_text.strip():
+        return 'approval_policy = "on-request"\n'
+    try:
+        parsed = tomllib.loads(existing_text)
+    except tomllib.TOMLDecodeError:
+        return existing_text
+    if "approval_policy" in parsed:
+        return existing_text
+    # Prepend to stay in the root TOML table even if user config has [section] headers.
+    return 'approval_policy = "on-request"\n' + existing_text
+
+
 def export_codex(suite_dir: Path, output_dir: Path) -> list[Path]:
     """Export canonical suite to Codex layout."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -57,10 +72,7 @@ def export_codex(suite_dir: Path, output_dir: Path) -> list[Path]:
 
     codex_cfg = output_dir / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
-    codex_cfg.write_text(
-        'model_instructions_file = "AGENTS.md"\n'
-        'approval_policy = "on-request"\n',
-        encoding="utf-8",
-    )
+    existing = codex_cfg.read_text(encoding="utf-8") if codex_cfg.exists() else None
+    codex_cfg.write_text(_merge_codex_config(existing), encoding="utf-8")
     written.append(codex_cfg)
     return written

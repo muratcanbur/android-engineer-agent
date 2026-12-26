@@ -7,7 +7,7 @@
 | Canonical skills (`suite/skills/`) | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` |
 | Workflows (`suite/workflows/`) | `.claude/commands/` | `.codex/workflows/` | `.agents/workflows/` |
 | Role / subagent definitions | `.claude/agents/*.md` (native) | Inlined in `AGENTS.md` | `agents/*.md` + `invoke_subagent` |
-| Project instructions | `CLAUDE.md` | `AGENTS.md` | `GEMINI.md` |
+| Project instructions | `CLAUDE.md` | `AGENTS.md` (natively discovered at repo root) | `GEMINI.md` |
 | Pre-edit authority hook | `.claude/settings.json` (`PreToolUse`) | Not native (CLI/MCP enforced) | Not native (CLI/MCP enforced) |
 | Stdio MCP server | `.mcp.json` (`python3 -m aea mcp`) | `config.toml` / CLI | MCP config (`python3 -m aea mcp`) |
 | Human approval boundary | TTY-only `aea approve` | TTY-only `aea approve` | TTY-only `aea approve` |
