@@ -47,7 +47,7 @@ def run_gates_for_stage(
                 trusted_repo_path=trusted_repo_path,
             ),
             run_security_gate(worktree_path, snapshot=snapshot),
-            run_conventions_gate(worktree_path, snapshot=snapshot),
+            run_conventions_gate(worktree_path, snapshot=snapshot, approvals=approvals),
         ]
 
     if stage == Stage.VERIFY:
