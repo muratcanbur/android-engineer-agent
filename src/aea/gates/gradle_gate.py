@@ -8,9 +8,13 @@ from pathlib import Path
 
 from aea.gates.authority_gate import run_authority_gate
 from aea.gates.security_gate import run_security_gate
+from aea.intelligence.graph import discover_module_graph
+from aea.intelligence.impact import analyze_change_impact
 from aea.models import Finding, GateResult
 from aea.paths import is_within_root
 from aea.snapshot import ChangeSnapshot
+from aea.verification.evidence import execute_planned_task
+from aea.verification.planner import build_verification_plan
 
 
 def _has_connected_device() -> bool:
@@ -32,6 +36,7 @@ def run_gradle_gate(
     approvals: list[str] | None = None,
     snapshot: ChangeSnapshot | None = None,
     trusted_repo_path: Path | None = None,
+    target_variants: list[str] | None = None,
 ) -> GateResult:
     """Run ./gradlew verification tasks in the worktree (fails closed if wrapper missing)."""
     gradlew = worktree_path / "gradlew"
@@ -105,6 +110,119 @@ def run_gradle_gate(
                     )
                 ],
                 evidence={"blocked_by_safety_gate": True},
+            )
+
+    if tasks is None:
+        graph = discover_module_graph(
+            worktree_path,
+            query_gradle=True,
+            approvals=approvals,
+            trusted_repo_path=trusted_repo_path,
+        )
+        has_settings = any(
+            (worktree_path / name).exists()
+            for name in ("settings.gradle.kts", "settings.gradle")
+        )
+        if graph.modules or has_settings:
+            impact = (
+                analyze_change_impact(snapshot, graph=graph)
+                if snapshot is not None
+                else None
+            )
+            plan = build_verification_plan(
+                worktree_path,
+                impact=impact,
+                graph=graph,
+                target_variants=target_variants,
+            )
+            if plan.blocked:
+                return GateResult(
+                    gate="gradle",
+                    passed=False,
+                    status="blocked",
+                    summary=f"Verification plan blocked: {plan.block_reason}",
+                    findings=[
+                        Finding(
+                            severity="error",
+                            message=plan.block_reason or "Verification plan blocked.",
+                            rule="gradle.plan_blocked",
+                        )
+                    ],
+                    evidence={
+                        "blocked": True,
+                        "missing_or_unsupported": plan.missing_or_unsupported,
+                        "discovery_mode": graph.discovery_mode,
+                        "candidate_hash": snapshot.candidate_hash if snapshot else None,
+                    },
+                )
+            if not plan.tasks:
+                return GateResult(
+                    gate="gradle",
+                    passed=True,
+                    status="passed",
+                    summary=f"No Gradle tasks required (scope={plan.scope}).",
+                    evidence={
+                        "tasks": [],
+                        "scope": plan.scope,
+                        "discovery_mode": graph.discovery_mode,
+                        "candidate_hash": snapshot.candidate_hash if snapshot else None,
+                    },
+                )
+
+            cand_hash = snapshot.candidate_hash if snapshot else ""
+            evidences = [
+                execute_planned_task(worktree_path, pt, candidate_hash=cand_hash)
+                for pt in plan.tasks
+            ]
+            task_names = [pt.task for pt in plan.tasks]
+            failed_evs = [
+                (pt, ev)
+                for pt, ev in zip(plan.tasks, evidences, strict=True)
+                if pt.required and ev.status != "passed"
+            ]
+            if failed_evs:
+                findings = [
+                    Finding(
+                        severity="error",
+                        message=(
+                            f"Task {pt.task} {ev.status} (exit={ev.exit_code}): "
+                            f"{ev.output_tail[-500:]}"
+                        ),
+                        rule="gradle.task_failure",
+                    )
+                    for pt, ev in failed_evs
+                ]
+                return GateResult(
+                    gate="gradle",
+                    passed=False,
+                    status="failed",
+                    summary=(
+                        "Gradle verification failed for task(s): "
+                        + ", ".join(pt.task for pt, _ in failed_evs)
+                    ),
+                    findings=findings,
+                    evidence={
+                        "tasks": task_names,
+                        "task_evidences": [ev.to_dict() for ev in evidences],
+                        "discovery_mode": graph.discovery_mode,
+                        "candidate_hash": cand_hash or None,
+                    },
+                )
+
+            return GateResult(
+                gate="gradle",
+                passed=True,
+                status="passed",
+                summary=(
+                    f"Gradle passed ({len(task_names)} planned task(s)): "
+                    + ", ".join(task_names)
+                ),
+                evidence={
+                    "tasks": task_names,
+                    "task_evidences": [ev.to_dict() for ev in evidences],
+                    "discovery_mode": graph.discovery_mode,
+                    "candidate_hash": cand_hash or None,
+                },
             )
 
     selected_tasks = list(tasks or ["assembleDebug", "testDebugUnitTest", "lintDebug"])

@@ -19,7 +19,23 @@ def test_supervised_pilot_end_to_end_on_sample_app(tmp_path: Path) -> None:
     repo = tmp_path / "pilot-sample-app"
     shutil.copytree(SAMPLE_APP, repo)
     gradlew = repo / "gradlew"
-    gradlew.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    gradlew.write_text(
+        """#!/usr/bin/env bash
+mkdir -p app/build/outputs app/build/test-results/testDebugUnitTest app/build/reports
+mkdir -p core/data/build/classes core/data/build/test-results/test
+cat > app/build/test-results/testDebugUnitTest/TEST-App.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > core/data/build/test-results/test/TEST-Core.xml <<'EOF'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+EOF
+cat > app/build/reports/lint-results-debug.xml <<'EOF'
+<issues/>
+EOF
+exit 0
+""",
+        encoding="utf-8",
+    )
     gradlew.chmod(0o755)
 
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)

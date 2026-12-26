@@ -527,10 +527,19 @@ def discover_module_graph(
                 modules: list[ModuleInfo] = []
                 edges: dict[str, list[str]] = {}
                 reverse_edges: dict[str, list[str]] = {}
-                non_root_exists = any(p.get("path") != ":" for p in live_projects)
+                all_paths = {str(p.get("path", ":")) for p in live_projects}
+                non_root_exists = any(p != ":" for p in all_paths)
                 for entry in live_projects:
                     mod_path = str(entry.get("path", ":"))
                     if non_root_exists and mod_path == ":" and entry.get("kind") == "unknown":
+                        continue
+                    mod_dir = _module_dir(root, mod_path)
+                    has_build_file = (
+                        (mod_dir / "build.gradle.kts").exists()
+                        or (mod_dir / "build.gradle").exists()
+                    )
+                    has_children = any(p.startswith(mod_path + ":") for p in all_paths)
+                    if entry.get("kind") == "unknown" and not has_build_file and has_children:
                         continue
                     rel_dir = str(entry.get("directory", "."))
                     kind = str(entry.get("kind", "unknown"))

@@ -204,7 +204,12 @@ def build_verification_plan(
                 )
 
         elif mod.kind == "jvm_lib":
-            compile_task = _qualify(mod.path, "compileKotlin")
+            compile_name = (
+                "compileJava"
+                if mod.tasks and "compileKotlin" not in mod.tasks and "compileJava" in mod.tasks
+                else "compileKotlin"
+            )
+            compile_task = _qualify(mod.path, compile_name)
             tasks.append(
                 PlannedTask(
                     task=compile_task,
