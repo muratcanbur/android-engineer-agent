@@ -205,13 +205,20 @@ def run_dir_for(repo_path: Path, run_id: str) -> Path:
     return _runs_root(repo_path) / run_id
 
 
-def load_run(repo_path: Path, run_id: str) -> RunState:
-    validate_run_id(run_id)
-    repo_resolved = repo_path.resolve()
-    state_file = run_dir_for(repo_resolved, run_id) / "state.json"
-    if not state_file.exists():
-        raise FileNotFoundError(f"Run '{run_id}' not found at {state_file}")
-    state = RunState.from_dict(json.loads(state_file.read_text(encoding="utf-8")))
+def _validate_state_integrity(
+    repo_resolved: Path,
+    run_id: str,
+    raw_text: str,
+    source_name: str,
+    *,
+    strict_transitions: bool = False,
+) -> RunState:
+    try:
+        raw_obj = json.loads(raw_text)
+        state = RunState.from_dict(raw_obj)
+    except (json.JSONDecodeError, TypeError, KeyError, ValueError) as exc:
+        raise ValueError(f"Corrupt or invalid {source_name} for run '{run_id}': {exc}") from exc
+
     env_enforced = os.environ.get("AEA_TRUST_MODE", "").strip().lower() == "enforced"
     if state.trust_mode == "enforced" or env_enforced:
         secret = _load_authority_secret()
@@ -223,7 +230,7 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
         expected_mac = _compute_state_mac(secret, state)
         if not state.state_mac or not hmac.compare_digest(state.state_mac, expected_mac):
             raise PermissionError(
-                "State integrity check failed: forged or tampered state.json."
+                f"State integrity check failed: forged or tampered {source_name}."
             )
     if state.run_id != run_id:
         raise ValueError(f"Run ID mismatch: expected '{run_id}', found '{state.run_id}'.")
@@ -248,7 +255,82 @@ def load_run(repo_path: Path, run_id: str) -> RunState:
         norm_sub = normalize_rel_path(state.project_subpath, allow_dot=True)
         if norm_sub != "." and not is_within_root(wt / norm_sub, wt):
             raise ValueError(f"Project subpath escape detected: {state.project_subpath}")
+
+    if strict_transitions:
+        expected_order = [s.value for s in stages_for_size(state.size)]
+        if state.completed_stages != expected_order[: len(state.completed_stages)]:
+            raise ValueError(
+                f"Invalid stage transition order in {source_name}: {state.completed_stages}"
+            )
+        if state.status == RunStatus.COMPLETED:
+            if Stage.DELIVER.value not in state.completed_stages or not state.delivered_tree:
+                raise ValueError(
+                    f"Refusing fabricated completed status in {source_name} without delivery."
+                )
+            if state.verified_tree and state.delivered_tree != state.verified_tree:
+                raise ValueError(f"Candidate tree mismatch in {source_name}.")
+            if state.reviewed_tree and state.delivered_tree != state.reviewed_tree:
+                raise ValueError(f"Reviewed tree mismatch in {source_name}.")
+        if state.policy_digest:
+            policy = load_authority_policy(wt)
+            if compute_policy_digest(policy) != state.policy_digest:
+                raise ValueError(f"Authority policy digest mismatch in {source_name}.")
+        for stage_name, rec in state.artifact_records.items():
+            art_path = rec.get("path")
+            art_sha = rec.get("sha256")
+            if isinstance(art_path, str) and isinstance(art_sha, str):
+                p = Path(art_path)
+                if not p.is_file():
+                    raise ValueError(
+                        f"Missing recorded artifact for stage '{stage_name}' in {source_name}."
+                    )
+                actual_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+                if actual_sha != art_sha:
+                    raise ValueError(
+                        f"Artifact digest mismatch for stage '{stage_name}' in {source_name}."
+                    )
     return state
+
+
+def load_run(repo_path: Path, run_id: str) -> RunState:
+    validate_run_id(run_id)
+    repo_resolved = repo_path.resolve()
+    state_file = run_dir_for(repo_resolved, run_id) / "state.json"
+    if not state_file.exists():
+        raise FileNotFoundError(f"Run '{run_id}' not found at {state_file}")
+    return _validate_state_integrity(
+        repo_resolved,
+        run_id,
+        state_file.read_text(encoding="utf-8"),
+        "state.json",
+    )
+
+
+def recover_run_state(repo_path: Path, run_id: str) -> RunState:
+    """Validate and restore run state from state.json.bak without auto-resuming untrusted state."""
+    validate_run_id(run_id)
+    repo_resolved = repo_path.resolve()
+    with run_lock(repo_resolved, run_id):
+        run_dir = run_dir_for(repo_resolved, run_id)
+        bak_file = run_dir / "state.json.bak"
+        if not bak_file.exists():
+            raise FileNotFoundError(f"Backup state not found at {bak_file}")
+        recovered = _validate_state_integrity(
+            repo_resolved,
+            run_id,
+            bak_file.read_text(encoding="utf-8"),
+            "state.json.bak",
+            strict_transitions=True,
+        )
+        state_file = run_dir / "state.json"
+        tmp_file = run_dir / f"state.json.tmp.{os.getpid()}"
+        payload = json.dumps(recovered.to_dict(), indent=2) + "\n"
+        with tmp_file.open("w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_file, state_file)
+        return recovered
 
 
 def save_run(repo_path: Path, state: RunState) -> None:
