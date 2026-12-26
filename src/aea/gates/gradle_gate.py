@@ -13,7 +13,7 @@ from aea.intelligence.impact import analyze_change_impact
 from aea.models import Finding, GateResult
 from aea.paths import is_within_root, normalize_rel_path
 from aea.snapshot import ChangeSnapshot
-from aea.verification.evidence import execute_planned_task, redact_secrets
+from aea.verification.evidence import execute_planned_tasks, redact_secrets
 from aea.verification.planner import build_verification_plan
 
 
@@ -192,17 +192,16 @@ def run_gradle_gate(
                 return GateResult(
                     gate="gradle",
                     passed=False,
-                    status="blocked",
-                    summary=f"Verification plan blocked: {plan.block_reason}",
+                    status="incomplete",
+                    summary=f"Cannot plan a complete verification: {plan.block_reason}",
                     findings=[
                         Finding(
                             severity="error",
                             message=plan.block_reason or "Verification plan blocked.",
-                            rule="gradle.plan_blocked",
+                            rule="gradle.plan_incomplete",
                         )
                     ],
                     evidence={
-                        "blocked": True,
                         "missing_or_unsupported": plan.missing_or_unsupported,
                         "discovery_mode": graph.discovery_mode,
                         "candidate_hash": snapshot.candidate_hash if snapshot else None,
@@ -223,15 +222,12 @@ def run_gradle_gate(
                 )
 
             cand_hash = snapshot.candidate_hash if snapshot else ""
-            evidences = [
-                execute_planned_task(gradle_root, pt, candidate_hash=cand_hash)
-                for pt in plan.tasks
-            ]
+            evidences = execute_planned_tasks(gradle_root, plan.tasks, candidate_hash=cand_hash)
             task_names = [pt.task for pt in plan.tasks]
             failed_evs = [
                 (pt, ev)
                 for pt, ev in zip(plan.tasks, evidences, strict=True)
-                if pt.required and ev.status != "passed"
+                if pt.required and ev.status not in ("passed", "no_tests")
             ]
             if failed_evs:
                 findings = [
@@ -262,15 +258,27 @@ def run_gradle_gate(
                     },
                 )
 
+            tested = {
+                pt.module
+                for pt, ev in zip(plan.tasks, evidences, strict=True)
+                if pt.category == "unit_test" and ev.status == "passed"
+            }
+            planned_modules = {pt.module for pt in plan.tasks}
+            untested = sorted(
+                m.path
+                for m in graph.modules
+                if m.path in planned_modules - tested and m.kind != "android_test"
+            )
+            summary = f"Gradle passed ({len(task_names)} planned task(s)): " + ", ".join(task_names)
+            if untested:
+                summary += f". No unit tests in: {', '.join(untested)}"
             return GateResult(
                 gate="gradle",
                 passed=True,
                 status="passed",
-                summary=(
-                    f"Gradle passed ({len(task_names)} planned task(s)): "
-                    + ", ".join(task_names)
-                ),
+                summary=summary,
                 evidence={
+                    "untested_modules": untested,
                     "tasks": task_names,
                     "task_evidences": [ev.to_dict() for ev in evidences],
                     "discovery_mode": graph.discovery_mode,

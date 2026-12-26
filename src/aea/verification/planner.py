@@ -58,6 +58,14 @@ class VerificationPlan:
         }
 
 
+_SUPPORTED_KINDS = {"android_app", "android_lib", "android_test", "jvm_lib"}
+
+
+def _shorten(items: list[str], limit: int = 10) -> str:
+    more = f" and {len(items) - limit} more" if len(items) > limit else ""
+    return ", ".join(items[:limit]) + more
+
+
 def _qualify(mod_path: str, task_name: str) -> str:
     if mod_path == ":":
         return task_name
@@ -73,17 +81,19 @@ def _select_variants_for_module(
     requested_variants: list[str] | None,
 ) -> tuple[list[str], list[str]]:
     """Return (selected_variants, missing_variants)."""
-    if not mod.variants:
+    # Only variants Gradle can build: a project may disable some of them.
+    variants = [v for v in mod.variants if f"assemble{_cap(v)}" in mod.tasks]
+    if not variants:
         return [], []
     if requested_variants:
-        selected = [v for v in requested_variants if v in mod.variants]
-        missing = [v for v in requested_variants if v not in mod.variants]
+        selected = [v for v in requested_variants if v in variants]
+        missing = [v for v in requested_variants if v not in variants]
         return selected, missing
     # Default: pick debug variants (e.g. "debug" or "*Debug")
-    debug_vars = [v for v in mod.variants if v == "debug" or v.endswith("Debug")]
+    debug_vars = [v for v in variants if v == "debug" or v.endswith("Debug")]
     if debug_vars:
         return [debug_vars[0]], []
-    return [mod.variants[0]], []
+    return [variants[0]], []
 
 
 def build_verification_plan(
@@ -135,14 +145,36 @@ def build_verification_plan(
         if msg not in exemption_list:
             missing_or_unsupported.append(msg)
 
-    for mod in target_modules:
-        if mod.kind == "unknown" or not mod.tasks:
-            msg = (
-                f"Module {mod.path} has unknown type or missing task inventory "
-                f"(discovery_mode={graph.discovery_mode})."
-            )
-            if msg not in exemption_list:
-                missing_or_unsupported.append(msg)
+    if graph.undiscovered_dirs:
+        # These may be affected or depend on what changed; there is no way to tell.
+        msg = (
+            f"{len(graph.undiscovered_dirs)} module director(ies) could not be identified: "
+            f"{_shorten(graph.undiscovered_dirs)}."
+        )
+        missing_or_unsupported.append(msg)
+
+    if graph.discovery_mode == "gradle_live":
+        # A project without anything to compile or test, such as a BOM or a container.
+        target_modules = [
+            m
+            for m in target_modules
+            if m.kind != "unknown"
+            or not m.tasks
+            or any(t == "test" or t.startswith("compile") for t in m.tasks)
+        ]
+
+    unidentified = [
+        m.path
+        for m in target_modules
+        if (m.kind not in _SUPPORTED_KINDS or not m.tasks) and m.path not in exemption_list
+    ]
+    if unidentified:
+        missing_or_unsupported.append(
+            f"{len(unidentified)} module(s) have an unknown or unsupported type: "
+            f"{_shorten(unidentified)}."
+        )
+    if missing_or_unsupported and graph.live_query_error:
+        missing_or_unsupported.append(graph.live_query_error)
 
     timeout_base = 900 if risk_level == "complex" else 600
 
@@ -150,8 +182,18 @@ def build_verification_plan(
         mod_dir = "." if mod.directory == "." else mod.directory
         prefix = "" if mod_dir == "." else f"{mod_dir}/"
 
-        if mod.kind in ("android_app", "android_lib"):
-            selected_vars, missing_vars = _select_variants_for_module(mod, target_variants)
+        if mod.kind == "android_test" and graph.discovery_mode != "gradle_live":
+            # Benchmark modules usually disable their standard variants, so a guess would fail.
+            if mod.path not in exemption_list:
+                missing_or_unsupported.append(
+                    f"The variants of test module {mod.path} are only known to Gradle."
+                )
+        elif mod.kind in ("android_app", "android_lib", "android_test"):
+            # A test module follows the variants of the app it tests, not the requested ones.
+            wanted = None if mod.kind == "android_test" else target_variants
+            selected_vars, missing_vars = _select_variants_for_module(mod, wanted)
+            if not selected_vars and not missing_vars and mod.path not in exemption_list:
+                missing_or_unsupported.append(f"Module {mod.path} has no variant to build.")
             for mv in missing_vars:
                 msg = f"Requested variant '{mv}' not found on module {mod.path}"
                 if mv not in exemption_list:
@@ -175,20 +217,23 @@ def build_verification_plan(
                     )
                 )
 
-                unit_task = _qualify(mod.path, f"test{cvar}UnitTest")
-                tasks.append(
-                    PlannedTask(
-                        task=unit_task,
-                        module=mod.path,
-                        category="unit_test",
-                        required=True,
-                        rationale=f"Run JVM unit tests for {mod.path} ({var}).",
-                        command=["./gradlew", unit_task, "--no-daemon"],
-                        timeout_seconds=timeout_base,
-                        expected_reports=[f"{prefix}build/test-results/test{cvar}UnitTest/"],
+                if f"test{cvar}UnitTest" in mod.tasks:
+                    unit_task = _qualify(mod.path, f"test{cvar}UnitTest")
+                    tasks.append(
+                        PlannedTask(
+                            task=unit_task,
+                            module=mod.path,
+                            category="unit_test",
+                            required=True,
+                            rationale=f"Run JVM unit tests for {mod.path} ({var}).",
+                            command=["./gradlew", unit_task, "--no-daemon"],
+                            timeout_seconds=timeout_base,
+                            expected_reports=[f"{prefix}build/test-results/test{cvar}UnitTest/"],
+                        )
                     )
-                )
 
+                if mod.kind == "android_test" or f"lint{cvar}" not in mod.tasks:
+                    continue
                 lint_task = _qualify(mod.path, f"lint{cvar}")
                 tasks.append(
                     PlannedTask(
@@ -235,10 +280,6 @@ def build_verification_plan(
                     expected_reports=[f"{prefix}build/test-results/test/"],
                 )
             )
-        else:
-            msg = f"Module {mod.path} has unsupported/unknown kind '{mod.kind}'."
-            if mod.path not in exemption_list:
-                missing_or_unsupported.append(msg)
 
     # Configured static analysis / formatting tasks from conventions
     conv_paths = {e.path for e in conventions.entries}
@@ -283,7 +324,8 @@ def build_verification_plan(
         )
 
     for reason in graph.unsupported_reasons:
-        if reason not in exemption_list:
+        affected = any(reason.startswith(f"Module {m.path} ") for m in target_modules)
+        if affected and reason not in exemption_list:
             missing_or_unsupported.append(reason)
 
     blocked = len(missing_or_unsupported) > 0

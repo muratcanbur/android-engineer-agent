@@ -65,7 +65,7 @@ android {
 
 def test_cycles_build_logic_and_uncertainties(tmp_path: Path) -> None:
     (tmp_path / "settings.gradle.kts").write_text(
-        'include(":a", ":b")\n// dynamic forEach {}\n', encoding="utf-8"
+        'include(":a", ":b")\nlistOf<String>().forEach { include(it) }\n', encoding="utf-8"
     )
     (tmp_path / "build-logic" / "convention").mkdir(parents=True)
     (tmp_path / "build-logic" / "convention" / "build.gradle.kts").write_text(
