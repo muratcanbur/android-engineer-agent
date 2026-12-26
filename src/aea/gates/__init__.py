@@ -23,6 +23,7 @@ def run_gates_for_stage(
     snapshot: ChangeSnapshot | None = None,
     trusted_repo_path: Path | None = None,
     require_spec: bool = False,
+    project_subpath: str = "",
 ) -> list[GateResult]:
     """Run the gates required for a given workflow stage."""
     approvals = approvals or []
@@ -74,6 +75,7 @@ def run_gates_for_stage(
             approvals=approvals,
             snapshot=snapshot,
             trusted_repo_path=trusted_repo_path,
+            project_subpath=project_subpath,
         )
         return [
             auth_res,

@@ -39,6 +39,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 - **Engine-Bound Acceptance Criteria**: `spec_gate` delegates to `ac_validator.validate_acceptance_evidence`, binding `verify.json` to `candidate_hash`, `spec_digest`, and engine-generated `task_evidences` / JUnit test IDs, while requiring external authority attestation for `manual_exception` entries in enforced mode.
 - **Sensitive Output Redaction**: Command output tails, persisted `gate_history` in `state.json`/`state.json.bak`, `report.md`, and surfaced CLI errors are redacted via `redact_secrets` before persistence or display.
 - **Anti-Weakening Conventions Gate**: Blocks unapproved `@Ignore`, `@Disabled`, deleted test files, removed `@Test` cases, and unapproved `@Suppress`/`@SuppressLint` suppressions while allowing explicitly justified/approved suppressions.
+- **Nested Android Subprojects & Dirty Baseline Handling**: `start` validates and persists `project_subpath` (e.g. `android/`) so Gradle verification targets the nested root while keeping git snapshots/gates worktree-wide; dirty source repositories fail by default unless `on_dirty_baseline` (`ignore` or `carry_over`) is explicitly chosen.
 
 ## 3. CLI & MCP Reference
 

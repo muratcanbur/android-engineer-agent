@@ -11,7 +11,7 @@ from aea.gates.security_gate import run_security_gate
 from aea.intelligence.graph import discover_module_graph
 from aea.intelligence.impact import analyze_change_impact
 from aea.models import Finding, GateResult
-from aea.paths import is_within_root
+from aea.paths import is_within_root, normalize_rel_path
 from aea.snapshot import ChangeSnapshot
 from aea.verification.evidence import execute_planned_task, redact_secrets
 from aea.verification.planner import build_verification_plan
@@ -37,9 +37,38 @@ def run_gradle_gate(
     snapshot: ChangeSnapshot | None = None,
     trusted_repo_path: Path | None = None,
     target_variants: list[str] | None = None,
+    project_subpath: str = "",
 ) -> GateResult:
     """Run ./gradlew verification tasks in the worktree (fails closed if wrapper missing)."""
-    gradlew = worktree_path / "gradlew"
+    gradle_root = worktree_path
+    if project_subpath and project_subpath != ".":
+        try:
+            norm_sub = normalize_rel_path(project_subpath)
+        except ValueError as exc:
+            return GateResult(
+                gate="gradle",
+                passed=False,
+                status="blocked",
+                summary=f"Invalid project_subpath: {exc}",
+                findings=[Finding(severity="error", message=str(exc), rule="gradle.bad_subpath")],
+            )
+        gradle_root = worktree_path / norm_sub
+        if not is_within_root(gradle_root, worktree_path) or not gradle_root.is_dir():
+            return GateResult(
+                gate="gradle",
+                passed=False,
+                status="blocked",
+                summary=f"Project subpath '{project_subpath}' is outside worktree or missing.",
+                findings=[
+                    Finding(
+                        severity="error",
+                        message="Invalid nested Android project subpath.",
+                        rule="gradle.bad_subpath",
+                    )
+                ],
+            )
+
+    gradlew = gradle_root / "gradlew"
     if not gradlew.exists():
         if allow_missing_wrapper:
             return GateResult(
@@ -64,7 +93,7 @@ def run_gradle_gate(
             evidence={"gradlew_present": False},
         )
 
-    if not is_within_root(gradlew, worktree_path):
+    if not is_within_root(gradlew, gradle_root):
         return GateResult(
             gate="gradle",
             passed=False,
@@ -114,23 +143,47 @@ def run_gradle_gate(
 
     if tasks is None:
         graph = discover_module_graph(
-            worktree_path,
+            gradle_root,
             query_gradle=True,
             approvals=approvals,
             trusted_repo_path=trusted_repo_path,
         )
         has_settings = any(
-            (worktree_path / name).exists()
+            (gradle_root / name).exists()
             for name in ("settings.gradle.kts", "settings.gradle")
         )
         if graph.modules or has_settings:
-            impact = (
-                analyze_change_impact(snapshot, graph=graph)
-                if snapshot is not None
-                else None
-            )
+            impact = None
+            if snapshot is not None:
+                if gradle_root == worktree_path:
+                    impact = analyze_change_impact(snapshot, graph=graph)
+                else:
+                    sub_prefix = normalize_rel_path(project_subpath).rstrip("/") + "/"
+                    sub_changed = tuple(
+                        p[len(sub_prefix) :]
+                        for p in snapshot.changed_files
+                        if p.startswith(sub_prefix)
+                    )
+                    if sub_changed:
+                        sub_snap = ChangeSnapshot(
+                            base_sha=snapshot.base_sha,
+                            repo_identity=snapshot.repo_identity,
+                            worktree_path=str(gradle_root),
+                            changed_files=sub_changed,
+                            deleted_files=tuple(
+                                p[len(sub_prefix) :]
+                                for p in snapshot.deleted_files
+                                if p.startswith(sub_prefix)
+                            ),
+                            renamed_files=(),
+                            untracked_files=(),
+                            diff_text="",
+                            tree_sha=snapshot.tree_sha,
+                            candidate_hash=snapshot.candidate_hash,
+                        )
+                        impact = analyze_change_impact(sub_snap, graph=graph)
             plan = build_verification_plan(
-                worktree_path,
+                gradle_root,
                 impact=impact,
                 graph=graph,
                 target_variants=target_variants,
@@ -171,7 +224,7 @@ def run_gradle_gate(
 
             cand_hash = snapshot.candidate_hash if snapshot else ""
             evidences = [
-                execute_planned_task(worktree_path, pt, candidate_hash=cand_hash)
+                execute_planned_task(gradle_root, pt, candidate_hash=cand_hash)
                 for pt in plan.tasks
             ]
             task_names = [pt.task for pt in plan.tasks]
@@ -236,7 +289,7 @@ def run_gradle_gate(
     try:
         res = subprocess.run(
             cmd,
-            cwd=worktree_path,
+            cwd=gradle_root,
             capture_output=True,
             text=True,
             timeout=timeout_seconds,

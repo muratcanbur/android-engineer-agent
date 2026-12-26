@@ -67,6 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly authorize in-place execution when --no-worktree is set.",
     )
+    p_start.add_argument("--project-subpath", default=None, help="Nested Android subpath.")
+    p_start.add_argument(
+        "--on-dirty-baseline",
+        choices=["fail", "ignore", "carry_over"],
+        default="fail",
+        help="How to handle uncommitted changes in source repository.",
+    )
 
     p_status = sub.add_parser("status", help="Show run state.")
     p_status.add_argument("run_id")
@@ -171,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
             size=TaskSize(args.size),
             use_worktree=not args.no_worktree,
             allow_in_place=args.allow_in_place,
+            project_subpath=args.project_subpath,
+            on_dirty_baseline=args.on_dirty_baseline,
         )
         _print_json(state.to_dict())
         return 0
