@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from aea.models import Finding, GateResult
-from aea.snapshot import ChangeSnapshot
+from aea.models import Finding, GateResult, changes_unavailable
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_uncommitted
 
 _WEAKENING_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -62,45 +61,13 @@ def run_conventions_gate(
 
     if diff_text is not None:
         effective_diff = diff_text
-    elif snapshot is not None:
-        effective_diff = snapshot.diff_text
     else:
-        res = subprocess.run(
-            [
-                "git",
-                "-c",
-                "diff.noprefix=false",
-                "-c",
-                "diff.mnemonicPrefix=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "-U0",
-                "HEAD",
-            ],
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            return GateResult(
-                gate="conventions",
-                passed=False,
-                status="unavailable",
-                summary=f"Git diff failed in conventions gate: {res.stderr.strip()}",
-                findings=[
-                    Finding(
-                        severity="error",
-                        message="Failed to inspect git diff in conventions gate.",
-                        rule="conventions.git_error",
-                    )
-                ],
-                evidence={"convention_files": convention_files},
-            )
-        effective_diff = res.stdout
+        if snapshot is None:
+            try:
+                snapshot = capture_uncommitted(worktree_path)
+            except SnapshotError as exc:
+                return changes_unavailable("conventions", exc)
+        effective_diff = snapshot.diff_text
 
     findings: list[Finding] = []
     justified_records: list[dict[str, str]] = []
@@ -111,7 +78,7 @@ def run_conventions_gate(
     removed_tests: dict[str, int] = {}
     added_tests: dict[str, int] = {}
 
-    for raw in effective_diff.splitlines():
+    for raw in effective_diff.split("\n"):
         if raw.startswith("--- a/"):
             prev_old_file = raw[6:]
             continue

@@ -8,11 +8,13 @@ import json
 import re
 import shutil
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from aea.adapters import TARGETS, default_suite_dir, export_target
 from aea.adapters.codex import _merge_codex_config
+from aea.hooks import strip_aea_hooks
 from aea.paths import is_within_root
 
 _BEGIN_MARKER = "<!-- BEGIN AEA -->"
@@ -70,11 +72,28 @@ def _merge_claude_settings(existing_text: str, new_text: str) -> str:
     existing = json.loads(existing_text) if existing_text.strip() else {}
     incoming = json.loads(new_text)
     hooks = existing.setdefault("hooks", {})
-    pre = hooks.setdefault("PreToolUse", [])
-    for entry in incoming.get("hooks", {}).get("PreToolUse", []):
-        if entry not in pre:
-            pre.append(entry)
-    return json.dumps(existing, indent=2) + "\n"
+    hooks["PreToolUse"] = [
+        *strip_aea_hooks(hooks.get("PreToolUse", [])),
+        *incoming.get("hooks", {}).get("PreToolUse", []),
+    ]
+    return json.dumps(existing, indent=2, ensure_ascii=False) + "\n"
+
+
+def _strip_claude_settings(existing_text: str) -> str:
+    settings = json.loads(existing_text)
+    hooks = settings.get("hooks", {})
+    kept = strip_aea_hooks(hooks.get("PreToolUse", []))
+    if kept:
+        hooks["PreToolUse"] = kept
+    else:
+        hooks.pop("PreToolUse", None)
+    if not hooks:
+        settings.pop("hooks", None)
+    return json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+
+
+def _is_claude_settings(path: Path) -> bool:
+    return path.name == "settings.json" and path.parent.name == ".claude"
 
 
 def _stage_export_bytes(
@@ -175,6 +194,7 @@ def install_suite(
     manifest = _load_manifest(manifest_file)
     managed: dict[str, str] = dict(manifest.get("managed_files", {}))
     merged: list[str] = list(manifest.get("merged_files", []))
+    user_backups: dict[str, str] = dict(manifest.get("backups", {}))
 
     planned = _stage_export_bytes(targets, scope, proj, home, suite)
     for dest_path in planned:
@@ -203,10 +223,20 @@ def install_suite(
     # Compute exact write operations before mutating any file on disk.
     write_ops: list[tuple[Path, bytes, str]] = []  # (dest_path, bytes, 'managed'|'merged')
     preserved: list[str] = []
+    to_back_up: dict[Path, Path] = {}  # user file -> copy
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     for dest_path, content in planned.items():
         key = str(dest_path)
         if dest_path.exists():
             if on_conflict == "overwrite":
+                current = dest_path.read_bytes()
+                ours = managed.get(key) == hashlib.sha256(current).hexdigest()
+                if not ours and current != content:
+                    copy = manifest_file.parent / "backups" / stamp / dest_path.relative_to(
+                        allowed_root
+                    )
+                    _validate_destination_path(copy, allowed_root)
+                    to_back_up[dest_path] = copy
                 write_ops.append((dest_path, content, "managed"))
                 continue
 
@@ -224,7 +254,7 @@ def install_suite(
                     content.decode("utf-8"),
                 )
                 write_ops.append((dest_path, merged_text.encode("utf-8"), "merged"))
-            elif dest_path.name == "settings.json" and dest_path.parent.name == ".claude":
+            elif _is_claude_settings(dest_path):
                 merged_json = _merge_claude_settings(
                     dest_path.read_text(encoding="utf-8"),
                     content.decode("utf-8"),
@@ -250,6 +280,12 @@ def install_suite(
         created_files.append(manifest_file)
 
     try:
+        for dest_path, copy in to_back_up.items():
+            _ensure_dirs_tracked(copy.parent, created_dirs)
+            created_files.append(copy)
+            shutil.copy2(dest_path, copy)
+            user_backups[str(dest_path)] = str(copy)
+
         for dest_path, data, mode in write_ops:
             key = str(dest_path)
             _ensure_dirs_tracked(dest_path.parent, created_dirs)
@@ -269,7 +305,10 @@ def install_suite(
             written.append(key)
 
         _ensure_dirs_tracked(manifest_file.parent, created_dirs)
-        _save_manifest(manifest_file, {"managed_files": managed, "merged_files": merged})
+        _save_manifest(
+            manifest_file,
+            {"managed_files": managed, "merged_files": merged, "backups": user_backups},
+        )
     except Exception:
         for f in reversed(created_files):
             f.unlink(missing_ok=True)
@@ -287,6 +326,7 @@ def install_suite(
         "installed_count": len(written),
         "conflicts": conflicts,
         "preserved": preserved,
+        "backups": {str(path): str(copy) for path, copy in to_back_up.items()},
         "manifest": str(manifest_file),
     }
 
@@ -296,26 +336,46 @@ def uninstall_suite(
     project_dir: Path | None = None,
     home_dir: Path | None = None,
 ) -> dict[str, list[str]]:
-    """Safely uninstall AEA-managed files while preserving user-modified files."""
+    """Remove AEA's files and sections, restore backed-up files, keep user-modified ones."""
     proj = (project_dir or Path.cwd()).resolve()
     home = (home_dir or Path.home()).resolve()
     manifest_file = _manifest_path(scope, proj, home)
     if not manifest_file.exists():
-        return {"removed": [], "unmerged": [], "preserved": []}
+        return {"removed": [], "unmerged": [], "preserved": [], "restored": []}
 
     manifest = _load_manifest(manifest_file)
     managed: dict[str, str] = dict(manifest.get("managed_files", {}))
     merged: list[str] = list(manifest.get("merged_files", []))
 
+    user_backups: dict[str, str] = dict(manifest.get("backups", {}))
+    allowed_root = proj if scope == "project" else home
+
+    def is_ours(path: Path) -> bool:
+        # The manifest may come with a cloned repository: never act outside the install root.
+        try:
+            _validate_destination_path(path, allowed_root)
+        except ValueError:
+            return False
+        return True
+
+    restored: list[str] = []
     removed: list[str] = []
     unmerged: list[str] = []
     preserved: list[str] = []
 
     for path_str, expected_hash in managed.items():
         p = Path(path_str)
-        if not p.exists():
+        if not is_ours(p):
+            preserved.append(path_str)
+            continue
+        if not p.is_file():
             continue
         if _sha256_file(p) == expected_hash:
+            copy = Path(user_backups[path_str]) if path_str in user_backups else None
+            if copy is not None and is_ours(copy) and copy.is_file():
+                shutil.copy2(copy, p)
+                restored.append(path_str)
+                continue
             p.unlink()
             removed.append(path_str)
         else:
@@ -323,9 +383,20 @@ def uninstall_suite(
 
     for path_str in merged:
         p = Path(path_str)
-        if not p.exists():
+        if not is_ours(p):
+            preserved.append(path_str)
             continue
-        if p.name in _MERGE_MD_NAMES:
+        if not p.is_file():
+            continue
+        if _is_claude_settings(p):
+            try:
+                cleaned = _strip_claude_settings(p.read_text(encoding="utf-8"))
+            except (ValueError, AttributeError, TypeError):
+                preserved.append(path_str)  # edited into something unexpected; leave it alone
+                continue
+            p.write_text(cleaned, encoding="utf-8")
+            unmerged.append(path_str)
+        elif p.name in _MERGE_MD_NAMES:
             cleaned = _strip_aea_markdown(p.read_text(encoding="utf-8"))
             p.write_text(cleaned, encoding="utf-8")
             unmerged.append(path_str)
@@ -333,4 +404,9 @@ def uninstall_suite(
             preserved.append(path_str)
 
     manifest_file.unlink(missing_ok=True)
-    return {"removed": removed, "unmerged": unmerged, "preserved": preserved}
+    return {
+        "removed": removed,
+        "unmerged": unmerged,
+        "preserved": preserved,
+        "restored": restored,
+    }

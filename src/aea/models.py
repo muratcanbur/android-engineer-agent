@@ -91,6 +91,17 @@ class GateResult:
         return data
 
 
+def changes_unavailable(gate: str, exc: Exception) -> GateResult:
+    """Fail-closed result for a gate that could not determine what changed."""
+    return GateResult(
+        gate=gate,
+        passed=False,
+        status="unavailable",
+        summary=f"Cannot determine the changes to check: {exc}",
+        findings=[Finding(severity="error", message=str(exc), rule=f"{gate}.git_error")],
+    )
+
+
 @dataclass
 class RunState:
     run_id: str
