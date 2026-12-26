@@ -14,8 +14,8 @@
 
 ## Install, Upgrade, and Uninstall Lifecycle
 
-- **Install**: `python3 -m aea install --target <antigravity|claude|codex|all> --scope <project|global> --on-conflict merge`
-- **Upgrade**: Re-running `install --on-conflict merge` updates AEA-managed blocks/files while preserving user-authored sections in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/settings.json`, and `.codex/config.toml`.
+- **Install**: `python3 -m aea install --target <antigravity|claude|codex|all> --scope <project|global> --on-conflict merge` (preflights symlinks/outside-root escapes and rolls back partial writes on error)
+- **Upgrade**: Re-running `install --on-conflict merge` updates unmodified AEA-managed files while preserving pre-existing unmanaged files, user-edited managed files, and user-authored sections in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/settings.json`, and `.codex/config.toml`.
 - **Uninstall**: `python3 -m aea uninstall --scope <project|global>` removes only AEA-managed files recorded in the install manifest and leaves user files untouched.
 - **MCP Registration**: Register `{"command": "python3", "args": ["-m", "aea", "mcp"]}` in your runtime's MCP config.
 - **Claude Code `PreToolUse` Hook**: `.claude/settings.json` invokes `<installed-python> -m aea hook pre-tool-use` for `Edit|Write|MultiEdit|NotebookEdit`, parsing stdin JSON and failing closed (exit code `2` + `hookSpecificOutput.permissionDecision = "deny"`) on malformed input, outside-repo targets, forbidden paths, or unapproved protected paths. Note: this hook is a runtime-level guardrail on file-editing tools and does not intercept arbitrary shell commands (`Bash`); `aea gate authority` and immutable Git delivery remain the authoritative post-edit enforcement boundary.
