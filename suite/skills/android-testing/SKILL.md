@@ -19,15 +19,15 @@ existing test before writing one.
 | Navigation, DI graph, permissions, real device behaviour | Instrumented test |
 | Room migrations | Migration test with exported schemas |
 
-Push every criterion as low in this table as it can honestly go. JVM tests run in the gates on every
-attempt; instrumented tests need a device and are often reported as not verified.
+Push every criterion as low in this table as it can honestly go. JVM tests can
+run on every attempt; instrumented tests need a device. If there is none, report them as not verified.
 
 ## Acceptance criteria as checks
 
 - One observable statement each: given a situation, when an event, then a visible state or effect.
-- Name the test so the criterion is readable from it, and give the check a filter that selects it:
-  `{type: "unit_test", module: ":feature:feed", filter: "*.FeedViewModelTest"}`, or narrow to a
-  method with `Class.method` (backtick names work with a `*` wildcard).
+- Name the test so the criterion is readable from it, and note the command that runs it:
+  `./gradlew :feature:feed:testDebugUnitTest --tests '*.FeedViewModelTest'`, or narrow to a method
+  with `Class.method` (backtick names work with a `*` wildcard).
 - Cover the unhappy paths the spec names: error, empty, retry, cancellation, rotation or process death.
 - A test must be able to fail. If you can break the feature and the test still passes, it is not a check.
   For a bug fix, write the test first and see it fail against the unfixed code.
@@ -61,6 +61,6 @@ attempt; instrumented tests need a device and are often reported as not verified
 
 ## Never
 
-Delete, disable (`@Ignore`) or weaken a failing test to get a gate green; assert only that no
+Delete, disable (`@Ignore`) or weaken a failing test to get a pass; assert only that no
 exception was thrown; test the mock; copy production logic into the test to compute the expectation;
 leave a flaky test and move on (find the uncontrolled dependency).

@@ -1,6 +1,6 @@
 ---
 name: android-debugging
-description: Find the root cause of Android build failures, test failures, crashes, ANRs and wrong behaviour using Gradle diagnostics, logcat, stack traces, the UI tree and screenshots. Use when a gate fails, the app crashes or misbehaves, or a fix did not work.
+description: Find the root cause of Android build failures, test failures, crashes, ANRs and wrong behaviour using Gradle diagnostics, logcat, stack traces, the UI tree and screenshots. Use when a build, test or lint check fails, the app crashes or misbehaves, or a fix did not work.
 ---
 
 # Debugging
@@ -15,12 +15,13 @@ attempts at the same failure mean you are guessing: stop editing and investigate
    stack trace, find the first frame in this project's packages, then the `Caused by:` at the bottom.
 3. Form one hypothesis that explains *all* the evidence. Find the cheapest observation that would
    prove it wrong (a log line, a failing test, a symbol lookup) and make that observation.
-4. Fix the cause, not the symptom. Then re-run the same reproduction, and the wider gates.
+4. Fix the cause, not the symptom. Then re-run the same reproduction, and the wider checks.
 5. Ask why it was possible: missing test? Add it.
 
-## Build failures (`aea_gate_run`, `python3 -m aea gate gradle`)
+## Build failures
 
-- Structured `findings` give `file:line`. Open that line and inspect the Gradle compiler/lint output.
+- Run the failing task alone: `./gradlew :module:task --stacktrace`. Compiler and lint errors give
+  `file:line`; open that line.
 - Unresolved reference: wrong import, missing dependency on the module, `internal`/`private`
   visibility across modules, or generated code that failed earlier (look for a KSP/kapt error above).
 - KSP/kapt/Hilt errors: read the processor's message, not the downstream "cannot find symbol".
@@ -40,8 +41,8 @@ attempts at the same failure mean you are guessing: stop editing and investigate
 - Coroutine tests that hang or see stale state: dispatcher not injected, `Dispatchers.Main` not
   replaced, virtual time not advanced, or a hot flow with no collector.
 - Flaky = an uncontrolled dependency (time, order, threads, shared state). Find it.
-- A failure that existed before your change is reported as pre-existing by the gate. Do not fix it
-  unasked; mention it.
+- Check whether the test also failed before your change, for example in a `git worktree` of the base
+  commit. If so, do not fix it unasked; mention it.
 
 ## Runtime (device tools via `adb` / `android` CLI)
 
@@ -56,4 +57,4 @@ attempts at the same failure mean you are guessing: stop editing and investigate
 
 Write down what you know, what you assumed, and what you have not checked. Check the smallest
 assumption. Compare with the nearest working feature: what does it do that yours does not? If the
-design is wrong, say so and reopen the design stage rather than piling on patches.
+design is wrong, say so and go back to the plan rather than piling on patches.

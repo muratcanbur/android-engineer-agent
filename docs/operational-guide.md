@@ -6,6 +6,9 @@
 # Install into a target Android repository (non-destructive merge)
 python3 -m aea install --target all --scope project --project-dir /path/to/android-app --on-conflict merge
 
+# Or install only the skills, which work without aea
+python3 -m aea install --skills-only --target claude --project-dir /path/to/android-app
+
 # Inspect project intelligence (read-only)
 python3 -m aea --repo /path/to/android-app profile
 python3 -m aea --repo /path/to/android-app modules

@@ -1,6 +1,6 @@
 ---
 name: android-code-review
-description: Review an Android change the way a senior engineer would before merging - correctness against the spec, lifecycle and concurrency bugs, test quality, convention compliance, security and performance regressions. Use for the review stage of a run, or whenever asked to review Android/Kotlin code or a diff.
+description: Review an Android change the way a senior engineer would before merging - correctness against the spec, lifecycle and concurrency bugs, test quality, convention compliance, security and performance regressions. Use whenever asked to review Android/Kotlin code, a diff, a branch or a pull request.
 ---
 
 # Android code review
@@ -10,12 +10,16 @@ the diff against the requirement and the project's conventions, not against your
 
 ## Procedure
 
+Get the change with `git diff <base>...HEAD`, plus `git status` for uncommitted files. If `aea` is
+installed and you were given a `run_id`, use `python3 -m aea review-packet <run_id>` instead. Do not
+edit files.
+
 1. Read the requirement and acceptance criteria first, then the conventions, then the diff. Read the
    surrounding code for every non-trivial hunk; a diff without its context hides most bugs.
 2. For each criterion: find the code that implements it and the test that proves it. Would that test
    fail if the feature were broken? If you cannot tell, break it in your head and trace.
 3. Walk the checklist below over the changed code.
-4. For each convention source in the packet: does the diff comply? Cite the rule and the line.
+4. For each convention document that covers the changed files: does the diff comply? Cite the rule and the line.
 5. Report findings with file, line, what is wrong, why it matters, and a concrete fix.
 
 ## Severity
@@ -55,7 +59,7 @@ task's scope; note them separately.
 
 **Data and build**
 - Room entity change has migration and schema; queries parameterised.
-- Dependencies via the catalog; nothing new without approval noted in the authority notes.
+- Dependencies via the catalog; nothing new unless the user approved it.
 - Manifest changes intended: exported flags, permissions.
 
 **Security and privacy**

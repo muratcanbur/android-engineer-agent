@@ -26,19 +26,24 @@ def default_suite_dir() -> Path:
     raise FileNotFoundError("Canonical 'suite/' directory not found.")
 
 
-def export_target(target: str, output_dir: Path, suite_dir: Path | None = None) -> list[Path]:
-    """Export canonical suite to one or all supported platforms."""
+def export_target(
+    target: str,
+    output_dir: Path,
+    suite_dir: Path | None = None,
+    skills_only: bool = False,
+) -> list[Path]:
+    """Export the suite, or only its skills, to one or all supported platforms."""
     suite = suite_dir or default_suite_dir()
     created: list[Path] = []
     targets = TARGETS if target == "all" else (target,)
     for t in targets:
         dest = output_dir / t if target == "all" else output_dir
         if t == "antigravity":
-            created.extend(export_antigravity(suite, dest))
+            created.extend(export_antigravity(suite, dest, skills_only))
         elif t == "claude":
-            created.extend(export_claude_code(suite, dest))
+            created.extend(export_claude_code(suite, dest, skills_only))
         elif t == "codex":
-            created.extend(export_codex(suite, dest))
+            created.extend(export_codex(suite, dest, skills_only))
         else:
             raise ValueError(f"Unknown export target: {t}")
     return created

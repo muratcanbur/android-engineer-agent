@@ -139,6 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_install.add_argument("--project-dir", type=Path, default=Path.cwd())
     p_install.add_argument("--dry-run", action="store_true")
     p_install.add_argument(
+        "--skills-only",
+        action="store_true",
+        help="Install only the skills: no agents, hooks, rules or policy files.",
+    )
+    p_install.add_argument(
         "--on-conflict",
         choices=["merge", "fail", "overwrite"],
         default="merge",
@@ -323,6 +328,7 @@ def _dispatch(args: argparse.Namespace, repo: Path) -> int:
             project_dir=args.project_dir,
             dry_run=args.dry_run,
             on_conflict=args.on_conflict,
+            skills_only=args.skills_only,
         )
         _print_json(res)
         return 0

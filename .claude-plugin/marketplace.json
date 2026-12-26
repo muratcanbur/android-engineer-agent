@@ -1,0 +1,15 @@
+{
+  "name": "android-engineer-agent",
+  "description": "Skills for Android engineering: carry a change from request to verified result, plus Kotlin, Compose, coroutines, architecture, testing, security, performance, Gradle, debugging and code review.",
+  "owner": {
+    "name": "muratcanbur"
+  },
+  "plugins": [
+    {
+      "name": "android-engineer",
+      "source": "./",
+      "description": "Skills for Android engineering: carry a change from request to verified result, plus Kotlin, Compose, coroutines, architecture, testing, security, performance, Gradle, debugging and code review.",
+      "category": "development"
+    }
+  ]
+}

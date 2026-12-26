@@ -123,7 +123,6 @@ def run_runtime_smoke_suite(runtime: str, tmp_dir: Path) -> RuntimeSmokeResult:
         layout_valid = (
             (repo / ".claude" / "skills" / "android-engineer" / "SKILL.md").is_file()
             and (repo / ".claude" / "agents" / "aea-reviewer.md").is_file()
-            and (repo / ".claude" / "commands" / "feature-end-to-end.md").is_file()
             and (repo / ".claude" / "settings.json").is_file()
         )
         claude_text = (repo / "CLAUDE.md").read_text(encoding="utf-8")
@@ -136,7 +135,7 @@ def run_runtime_smoke_suite(runtime: str, tmp_dir: Path) -> RuntimeSmokeResult:
     elif runtime == "codex":
         layout_valid = (
             (repo / ".agents" / "skills" / "android-engineer" / "SKILL.md").is_file()
-            and (repo / ".codex" / "workflows" / "feature-end-to-end.md").is_file()
+            and (repo / ".codex" / "aea-roles" / "aea-reviewer.md").is_file()
             and (repo / ".codex" / "config.toml").is_file()
         )
         agents_text = (repo / "AGENTS.md").read_text(encoding="utf-8")
@@ -147,7 +146,6 @@ def run_runtime_smoke_suite(runtime: str, tmp_dir: Path) -> RuntimeSmokeResult:
     elif runtime == "antigravity":
         layout_valid = (
             (repo / ".agents" / "skills" / "android-engineer" / "SKILL.md").is_file()
-            and (repo / ".agents" / "workflows" / "feature-end-to-end.md").is_file()
             and (repo / ".agents" / "rules").is_dir()
             and (repo / "agents" / "aea-reviewer.md").is_file()
             and (repo / "plugin.json").is_file()

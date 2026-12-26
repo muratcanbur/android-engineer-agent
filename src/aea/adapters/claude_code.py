@@ -28,7 +28,8 @@ def _build_claude_md(suite_dir: Path) -> str:
     sections = [
         "# Android Engineer Agent (Claude Code)",
         "",
-        "Use `.claude/agents/` subagents and `.claude/skills/` with `python3 -m aea` gates.",
+        "Use the `android-engineer` skill for changes to the app. For an isolated, recorded run",
+        "with enforced checks, use `python3 -m aea` as described in its `references/aea-runs.md`.",
         "",
     ]
     for md in sorted(rules_dir.glob("*.md")):
@@ -37,14 +38,17 @@ def _build_claude_md(suite_dir: Path) -> str:
     return "\n".join(sections)
 
 
-def export_claude_code(suite_dir: Path, output_dir: Path) -> list[Path]:
+def export_claude_code(
+    suite_dir: Path, output_dir: Path, skills_only: bool = False
+) -> list[Path]:
     """Export canonical suite to Claude Code layout."""
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
     written.extend(_copy_tree(suite_dir / "skills", output_dir / ".claude" / "skills"))
+    if skills_only:
+        return written
     written.extend(_copy_tree(suite_dir / "agents", output_dir / ".claude" / "agents"))
-    written.extend(_copy_tree(suite_dir / "workflows", output_dir / ".claude" / "commands"))
 
     claude_md = output_dir / "CLAUDE.md"
     claude_md.write_text(_build_claude_md(suite_dir), encoding="utf-8")

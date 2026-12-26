@@ -1,0 +1,20 @@
+{
+  "name": "android-engineer",
+  "version": "0.1.0",
+  "description": "Skills for Android engineering: carry a change from request to verified result, plus Kotlin, Compose, coroutines, architecture, testing, security, performance, Gradle, debugging and code review.",
+  "author": {
+    "name": "muratcanbur",
+    "url": "https://github.com/muratcanbur"
+  },
+  "homepage": "https://github.com/muratcanbur/android-engineer-agent",
+  "repository": "https://github.com/muratcanbur/android-engineer-agent",
+  "license": "MIT",
+  "keywords": [
+    "android",
+    "kotlin",
+    "jetpack-compose",
+    "gradle",
+    "skills"
+  ],
+  "skills": "./suite/skills/"
+}

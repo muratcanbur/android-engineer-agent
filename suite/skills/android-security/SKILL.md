@@ -24,7 +24,7 @@ files on shared storage, clipboard, WebView content, push payloads, server respo
 ## Secrets and storage
 
 - No secrets in source, resources, `BuildConfig`, `gradle.properties` or logs. Anything shipped in the
-  APK is public. Hard-coded credentials are blocked by the authority audit.
+  APK is public.
 - Tokens and sensitive values: Keystore-backed encryption or the project's secure storage wrapper.
   Not plain SharedPreferences/DataStore, not external storage.
 - App-private storage by default. Exclude sensitive files from backup (`dataExtractionRules`,
@@ -66,6 +66,15 @@ files on shared storage, clipboard, WebView content, push payloads, server respo
   project already ships.
 - Do not weaken R8/ProGuard, lint security checks (`ExportedReceiver`, `UnsafeIntentLaunch`,
   `SetJavaScriptEnabled`, `TrustAllX509TrustManager`…) or their baselines.
+
+## Auditing an app
+
+When asked for an audit rather than a change, edit nothing. Read every `AndroidManifest.xml` (exported
+components, deep links, backup and cleartext flags), the network security config, WebView setup,
+cryptography, storage of tokens and personal data, and logging. Search for committed secrets, also in
+the git history. Report each finding with file and line, how it could be exploited and the fix; keep
+confirmed findings apart from suspicions. If `aea` is installed, `aea gate security` adds an automated
+scan.
 
 ## Review questions
 

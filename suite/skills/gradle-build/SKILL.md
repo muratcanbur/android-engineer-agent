@@ -5,12 +5,13 @@ description: Work with Android Gradle builds - modules, build variants and flavo
 
 # Gradle for Android
 
-Build files are part of the project's contract. Most edits to them are `notify` or `approval` under
-the authority policy: check with `authority_check` and request approval before, not after.
+Build files are part of the project's contract. Ask the user before you edit them, not after, and say
+what changes and why.
 
 ## Running tasks
 
-- `project_modules` lists modules and the exact task names the gates use (they depend on flavors).
+- `./gradlew projects` lists the modules. `./gradlew :module:tasks --all` lists a module's exact task
+  names, which depend on its flavors. If `aea` is installed, `aea modules` lists both.
 - Compile fast: `:module:compile<Variant>UnitTestKotlin` compiles main and unit-test sources.
 - Unit tests: `:module:test<Variant>UnitTest`, narrowed with `--tests 'com.x.FooTest'` or
   `--tests '*FooTest.some method*'`.
@@ -18,7 +19,11 @@ the authority policy: check with `authority_check` and request approval before, 
   `-Pandroid.testInstrumentationRunnerArguments.class=com.x.FooTest`.
 - Static analysis as the project defines it: `detekt`, `ktlintCheck`, `spotlessCheck`, `lint<Variant>`.
 - Prefer the narrowest task that answers your question. `assemble`/`build` of everything is rarely it.
-- Diagnose with `./gradlew <task> --stacktrace` or `--info` (or `aea_gate_run` / `python3 -m aea gate gradle`); read the Gradle output and test/lint reports.
+- To verify a change, run compile, unit test and lint tasks for the changed modules and those that
+  depend on them in one call, with `--continue`. If `aea` is installed, `aea gate gradle` picks the
+  tasks and checks the reports.
+- Diagnose with `./gradlew <task> --stacktrace` or `--info`; read the output and the reports in
+  `build/test-results/` and `build/reports/`.
 - Do not use `clean`, `--no-daemon`, `--refresh-dependencies` or `--rerun-tasks` as a reflex.
 
 ## Dependencies
