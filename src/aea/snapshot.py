@@ -9,6 +9,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from aea.paths import is_internal_aea_path
+
 
 class SnapshotError(RuntimeError):
     """Raised when git state or base SHA validation fails (fail-closed)."""
@@ -73,8 +75,7 @@ def _parse_added_lines(diff_text: str) -> dict[str, list[tuple[int, str]]]:
 
 
 def _is_internal_aea_path(rel_path: str) -> bool:
-    norm = rel_path.lstrip("./")
-    return norm == ".aea" or norm.startswith(".aea/")
+    return is_internal_aea_path(rel_path)
 
 
 def _build_canonical_tree(worktree_path: Path) -> str:

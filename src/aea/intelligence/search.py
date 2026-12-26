@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from aea.paths import is_within_root, normalize_rel_path
+
 _IGNORED_DIRS = {
     ".git",
     ".gradle",
@@ -26,15 +28,21 @@ _DECL_RE = re.compile(
 
 def _iter_code_files(root: Path, path_prefix: str | None = None) -> list[Path]:
     files: list[Path] = []
-    norm_prefix = path_prefix.strip().lstrip("./") if path_prefix else None
+    norm_prefix = normalize_rel_path(path_prefix, allow_dot=True) if path_prefix else None
+    if norm_prefix == ".":
+        norm_prefix = None
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix not in _CODE_EXTS:
+            continue
+        if not is_within_root(path, root):
             continue
         rel = path.relative_to(root)
         if any(part in _IGNORED_DIRS for part in rel.parts):
             continue
         rel_str = rel.as_posix()
-        if norm_prefix and not rel_str.startswith(norm_prefix):
+        if norm_prefix and not (
+            rel_str == norm_prefix or rel_str.startswith(norm_prefix.rstrip("/") + "/")
+        ):
             continue
         files.append(path)
     return files

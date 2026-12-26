@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aea.intelligence.graph import ModuleGraphReport, ModuleInfo, discover_module_graph
+from aea.paths import normalize_rel_path
 from aea.snapshot import ChangeSnapshot
 
 _ROOT_BUILD_FILES = {
@@ -63,7 +64,7 @@ class ImpactReport:
 
 
 def _classify_path(rel_path: str) -> str:
-    norm = rel_path.lstrip("./")
+    norm = normalize_rel_path(rel_path)
     p = Path(norm)
     if norm in _ROOT_BUILD_FILES or norm.startswith(
         ("build-logic/", "buildSrc/", "gradle/wrapper/")
@@ -90,7 +91,7 @@ def _classify_path(rel_path: str) -> str:
 
 def _find_owner_module(rel_path: str, modules: list[ModuleInfo]) -> str | None:
     """Return the deepest module directory owning rel_path."""
-    norm = rel_path.lstrip("./")
+    norm = normalize_rel_path(rel_path)
     best: ModuleInfo | None = None
     best_len = -1
     for mod in modules:

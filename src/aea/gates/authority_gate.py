@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from aea.models import AuthorityDecision, Finding, GateResult
+from aea.paths import normalize_rel_path
 from aea.snapshot import ChangeSnapshot
 
 
@@ -72,17 +73,7 @@ DEFAULT_POLICY: dict[str, list[str]] = {
 }
 
 
-def normalize_rel_path(raw_path: str) -> str:
-    """Normalize a candidate relative path and reject escapes or absolute paths."""
-    if not raw_path or "\x00" in raw_path:
-        raise ValueError(f"Invalid path: {raw_path!r}")
-    replaced = raw_path.replace("\\", "/")
-    if replaced.startswith("/"):
-        raise ValueError(f"Absolute path not permitted: {raw_path!r}")
-    norm = posixpath.normpath(replaced)
-    if norm in ("", ".") or norm == ".." or norm.startswith("../"):
-        raise ValueError(f"Path escape not permitted: {raw_path!r}")
-    return norm
+# normalize_rel_path is imported from aea.paths and re-exported for callers.
 
 
 def _validate_policy_schema(data: Any) -> dict[str, list[str]]:

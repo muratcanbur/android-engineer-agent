@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aea.paths import is_within_root, normalize_rel_path
+
 _IGNORED_DIRS = {
     ".git",
     ".gradle",
@@ -94,8 +96,10 @@ def discover_layered_conventions(
     root = project_root.resolve()
     target_dir: str | None = None
     if target_path:
-        norm = target_path.strip().lstrip("./")
+        norm = normalize_rel_path(target_path, allow_dot=True)
         candidate = root / norm
+        if not is_within_root(candidate, root):
+            raise ValueError(f"Path escape not permitted: {target_path!r}")
         if candidate.is_dir():
             target_dir = norm or "."
         else:
@@ -107,7 +111,7 @@ def discover_layered_conventions(
     naming_styles: set[str] = set()
 
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or not is_within_root(path, root):
             continue
         rel = path.relative_to(root)
         if any(part in _IGNORED_DIRS for part in rel.parts):
