@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 from aea.gates.authority_gate import run_authority_gate
@@ -10,7 +11,7 @@ from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
 from aea.models import GateResult, Stage
-from aea.snapshot import ChangeSnapshot
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_uncommitted
 
 
 def run_gates_for_stage(
@@ -21,7 +22,6 @@ def run_gates_for_stage(
     artifacts: dict[str, str] | None = None,
     with_device: bool = False,
     snapshot: ChangeSnapshot | None = None,
-    trusted_repo_path: Path | None = None,
     require_spec: bool = False,
 ) -> list[GateResult]:
     """Run the gates required for a given workflow stage."""
@@ -44,7 +44,6 @@ def run_gates_for_stage(
                 worktree_path,
                 approvals=approvals,
                 snapshot=snapshot,
-                trusted_repo_path=trusted_repo_path,
             ),
             run_security_gate(worktree_path, snapshot=snapshot),
             run_conventions_gate(worktree_path, snapshot=snapshot),
@@ -56,7 +55,6 @@ def run_gates_for_stage(
                 worktree_path,
                 approvals=approvals,
                 snapshot=snapshot,
-                trusted_repo_path=trusted_repo_path,
             ),
             run_security_gate(worktree_path, snapshot=snapshot),
             run_conventions_gate(worktree_path, snapshot=snapshot),
@@ -75,7 +73,6 @@ def run_gates_for_stage(
                 worktree_path,
                 approvals=approvals,
                 snapshot=snapshot,
-                trusted_repo_path=trusted_repo_path,
             ),
         ]
 
@@ -89,15 +86,17 @@ def run_all_gates(
     artifacts: dict[str, str] | None = None,
     with_device: bool = False,
     snapshot: ChangeSnapshot | None = None,
-    trusted_repo_path: Path | None = None,
 ) -> list[GateResult]:
-    """Run the full verification gate suite."""
+    """Run the full verification gate suite on one snapshot of the changes."""
+    if snapshot is None:
+        # On failure each gate reports the problem itself.
+        with contextlib.suppress(SnapshotError):
+            snapshot = capture_uncommitted(worktree_path)
     return [
         run_authority_gate(
             worktree_path,
             approvals=approvals or [],
             snapshot=snapshot,
-            trusted_repo_path=trusted_repo_path,
         ),
         run_security_gate(worktree_path, snapshot=snapshot),
         run_conventions_gate(worktree_path, snapshot=snapshot),

@@ -6,6 +6,8 @@ import json
 import shutil
 from pathlib import Path
 
+from aea.hook import CLAUDE_HOOK_COMMAND
+
 
 def _copy_tree(src: Path, dst: Path) -> list[Path]:
     written: list[Path] = []
@@ -54,11 +56,11 @@ def export_claude_code(suite_dir: Path, output_dir: Path) -> list[Path]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Edit|Write",
+                    "matcher": "Edit|MultiEdit|Write|NotebookEdit",
                     "hooks": [
                         {
                             "type": "command",
-                            "command": "python3 -m aea gate authority --check-only",
+                            "command": CLAUDE_HOOK_COMMAND,
                         }
                     ],
                 }

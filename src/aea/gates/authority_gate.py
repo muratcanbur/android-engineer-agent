@@ -10,8 +10,8 @@ from typing import Any
 
 import yaml
 
-from aea.models import AuthorityDecision, Finding, GateResult
-from aea.snapshot import ChangeSnapshot
+from aea.models import AuthorityDecision, Finding, GateResult, snapshot_unavailable
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_uncommitted
 
 
 class AuthorityPolicyError(ValueError):
@@ -85,17 +85,19 @@ def normalize_rel_path(raw_path: str) -> str:
     return norm
 
 
+POLICY_PATH = ".aea/authority.yaml"
+_POLICY_KEYS = ("forbidden", "approval_required", "allowed")
+
+
 def _validate_policy_schema(data: Any) -> dict[str, list[str]]:
     if not isinstance(data, dict):
         raise AuthorityPolicyError("Authority policy must be a YAML mapping.")
-    allowed_keys = {"forbidden", "approval_required", "allowed"}
-    unknown_keys = set(data.keys()) - allowed_keys
+    unknown_keys = {str(k) for k in data} - set(_POLICY_KEYS)
     if unknown_keys:
         raise AuthorityPolicyError(f"Unknown keys in authority policy: {sorted(unknown_keys)}")
 
     validated: dict[str, list[str]] = {}
-    for key in allowed_keys:
-        val = data.get(key)
+    for key, val in data.items():
         if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
             raise AuthorityPolicyError(
                 f"Authority policy '{key}' must be a list of non-empty pattern strings."
@@ -104,35 +106,56 @@ def _validate_policy_schema(data: Any) -> dict[str, list[str]]:
     return validated
 
 
-def load_authority_policy(
-    worktree_path: Path,
-    trusted_repo_path: Path | None = None,
-    candidate_changed_files: set[str] | None = None,
-) -> dict[str, list[str]]:
-    """Load and schema-validate authority.yaml from a trusted source outside candidate changes."""
-    changed = candidate_changed_files or set()
-    pkg_policy = Path(__file__).resolve().parents[3] / "suite" / "rules" / "authority.yaml"
+def _read_project_policy(repo_path: Path, base_sha: str) -> dict[str, list[str]] | None:
+    """Read the project policy as committed at base_sha, or None when there is none."""
+    # The policy sits next to the project, which may be a subdirectory of the repository.
+    prefix = _git_text(["rev-parse", "--show-prefix"], repo_path)
+    if prefix is None:
+        raise AuthorityPolicyError(f"Cannot read the trusted policy: '{repo_path}' is not a repo.")
+    for candidate in dict.fromkeys((f"{prefix}{POLICY_PATH}", POLICY_PATH)):
+        listed = _git_text(["ls-tree", "--full-tree", base_sha, "--", candidate], repo_path)
+        if listed is None:
+            raise AuthorityPolicyError(f"Cannot read the trusted policy at commit {base_sha}.")
+        if not listed:
+            continue
+        text = _git_text(["cat-file", "blob", f"{base_sha}:{candidate}"], repo_path)
+        if text is None:
+            raise AuthorityPolicyError(f"Cannot read {candidate} at commit {base_sha}.")
+        try:
+            loaded = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise AuthorityPolicyError(
+                f"Invalid YAML in {candidate} at commit {base_sha}: {exc}"
+            ) from exc
+        return _validate_policy_schema(loaded)
+    return None
 
-    candidates: list[Path] = []
-    if trusted_repo_path is not None:
-        candidates.append(trusted_repo_path / ".aea" / "authority.yaml")
-        candidates.append(trusted_repo_path / "suite" / "rules" / "authority.yaml")
-    else:
-        if ".aea/authority.yaml" not in changed:
-            candidates.append(worktree_path / ".aea" / "authority.yaml")
-        if "suite/rules/authority.yaml" not in changed:
-            candidates.append(worktree_path / "suite" / "rules" / "authority.yaml")
-    if pkg_policy.exists():
-        candidates.append(pkg_policy)
 
-    for candidate in candidates:
-        if candidate.exists():
-            try:
-                loaded = yaml.safe_load(candidate.read_text(encoding="utf-8"))
-            except yaml.YAMLError as exc:
-                raise AuthorityPolicyError(f"Invalid YAML in {candidate}: {exc}") from exc
-            return _validate_policy_schema(loaded)
-    return DEFAULT_POLICY
+def _git_text(args: list[str], cwd: Path) -> str | None:
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
+    if res.returncode != 0:
+        return None
+    text = res.stdout.decode("utf-8", errors="replace")
+    return text if args[0] == "cat-file" else text.strip("\n")
+
+
+def load_authority_policy(repo_path: Path, base_sha: str | None = None) -> dict[str, list[str]]:
+    """Return the built-in policy tightened by the project policy committed at base_sha.
+
+    The project policy is only ever read from the base commit, never from a working tree, and it
+    can only make the result stricter: its `forbidden` and `approval_required` patterns are added
+    to the built-in ones, and a path is allowed only if the built-in policy and the project's
+    `allowed` list (when given) both allow it.
+    """
+    policy = {key: list(DEFAULT_POLICY[key]) for key in _POLICY_KEYS}
+    project = _read_project_policy(repo_path, base_sha) if base_sha else None
+    if project is None:
+        return policy
+    for key in ("forbidden", "approval_required"):
+        policy[key] = list(dict.fromkeys([*policy[key], *project.get(key, [])]))
+    if "allowed" in project:
+        policy["project_allowed"] = project["allowed"]
+    return policy
 
 
 def _matches_any(norm: str, patterns: list[str]) -> bool:
@@ -160,32 +183,12 @@ def classify_path(rel_path: str, policy: dict[str, list[str]]) -> AuthorityDecis
         return AuthorityDecision.FORBIDDEN
     if _matches_any(norm, policy.get("approval_required", [])):
         return AuthorityDecision.APPROVAL_REQUIRED
-    if _matches_any(norm, policy.get("allowed", [])):
+    if _matches_any(norm, policy.get("allowed", [])) and (
+        "project_allowed" not in policy or _matches_any(norm, policy["project_allowed"])
+    ):
         return AuthorityDecision.ALLOWED
     # Default-deny for unknown paths (including dotfiles not explicitly allowed)
     return AuthorityDecision.APPROVAL_REQUIRED
-
-
-def _changed_files(worktree_path: Path) -> list[str]:
-    res = subprocess.run(
-        ["git", "status", "--porcelain", "-uall"],
-        cwd=worktree_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return []
-    files: list[str] = []
-    for line in res.stdout.splitlines():
-        if len(line) > 3:
-            path_part = line[3:].strip()
-            if " -> " in path_part:
-                old_p, new_p = path_part.split(" -> ", 1)
-                files.extend([old_p.strip(), new_p.strip()])
-            else:
-                files.append(path_part)
-    return files
 
 
 def run_authority_gate(
@@ -193,24 +196,30 @@ def run_authority_gate(
     approvals: list[str] | None = None,
     changed_files: list[str] | None = None,
     snapshot: ChangeSnapshot | None = None,
-    trusted_repo_path: Path | None = None,
 ) -> GateResult:
-    """Audit changed files against default-deny authority boundaries."""
+    """Audit changed files against default-deny authority boundaries.
+
+    The project policy comes from the snapshot's base commit. Without a snapshot or an explicit
+    file list, everything not yet committed is audited against HEAD.
+    """
+    if snapshot is None and changed_files is None:
+        try:
+            snapshot = capture_uncommitted(worktree_path)
+        except SnapshotError as exc:
+            return snapshot_unavailable("authority", exc)
+
     if changed_files is not None:
         files = list(changed_files)
-    elif snapshot is not None:
-        all_paths = list(snapshot.changed_files)
-        for old_p, new_p in snapshot.renamed_files:
-            all_paths.extend([old_p, new_p])
-        files = sorted(set(all_paths))
     else:
-        files = _changed_files(worktree_path)
+        assert snapshot is not None
+        files = sorted(
+            {*snapshot.changed_files, *(p for pair in snapshot.renamed_files for p in pair)}
+        )
 
     try:
         policy = load_authority_policy(
             worktree_path,
-            trusted_repo_path=trusted_repo_path,
-            candidate_changed_files=set(files),
+            base_sha=snapshot.base_sha if snapshot else None,
         )
     except AuthorityPolicyError as exc:
         return GateResult(

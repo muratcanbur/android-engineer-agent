@@ -16,6 +16,7 @@ from typing import Any
 
 from aea.gates import run_gates_for_stage
 from aea.gates.authority_gate import classify_path, load_authority_policy, run_authority_gate
+from aea.gates.security_gate import run_security_gate
 from aea.models import (
     AuthorityDecision,
     GateResult,
@@ -25,7 +26,13 @@ from aea.models import (
     TaskSize,
     stages_for_size,
 )
-from aea.snapshot import ChangeSnapshot, SnapshotError, capture_snapshot, resolve_git_identity
+from aea.snapshot import (
+    ChangeSnapshot,
+    SnapshotError,
+    capture_snapshot,
+    diff_trees,
+    resolve_git_identity,
+)
 
 
 def _now_iso() -> str:
@@ -243,11 +250,7 @@ def approve_paths(
             base_sha=state.base_sha,
             repo_identity=state.repo_identity,
         )
-        policy = load_authority_policy(
-            Path(state.worktree_path),
-            trusted_repo_path=repo_path,
-            candidate_changed_files=set(snapshot.changed_files),
-        )
+        policy = load_authority_policy(Path(state.worktree_path), base_sha=state.base_sha)
         for p in targets:
             if classify_path(p, policy) == AuthorityDecision.FORBIDDEN:
                 raise PermissionError(f"Forbidden path cannot be approved: '{p}'")
@@ -428,7 +431,6 @@ def _submit_stage_locked(
         artifacts=state.artifacts,
         with_device=with_device,
         snapshot=snapshot,
-        trusted_repo_path=repo_path,
         require_spec=state.size in (TaskSize.STANDARD, TaskSize.COMPLEX),
     )
     state.gate_history[stage.value] = [r.to_dict() for r in results]
@@ -556,6 +558,62 @@ def deliver_run(repo_path: Path, run_id: str, commit_message: str | None = None)
         return _deliver_run_locked(repo_path, run_id, commit_message=commit_message)
 
 
+def _check_branch_history(worktree: Path, base_sha: str) -> None:
+    """Block delivery when a commit already on the branch holds content the gates would reject.
+
+    Review only sees the final candidate, so a file that was committed and later removed would
+    otherwise stay in the delivered history unnoticed.
+    """
+    policy = load_authority_policy(worktree, base_sha=base_sha)
+    listed = _run_git(["rev-list", f"{base_sha}..HEAD"], cwd=worktree)
+    if listed.returncode != 0:
+        raise RuntimeError(f"Cannot list branch commits: {listed.stderr.strip()}")
+    for commit in listed.stdout.split():
+        diff = diff_trees(worktree, base_sha, commit)
+        paths = {*diff.changed, *(p for pair in diff.renamed for p in pair)}
+        forbidden = sorted(
+            p for p in paths if classify_path(p, policy) == AuthorityDecision.FORBIDDEN
+        )
+        security = run_security_gate(
+            worktree, added_lines={k: list(v) for k, v in diff.added_lines.items()}
+        )
+        if forbidden or not security.passed:
+            reason = f"forbidden files {forbidden}" if forbidden else security.summary
+            raise ValueError(
+                f"Commit {commit[:12]} on the run branch is not deliverable: {reason} "
+                "Rewrite the branch history without it."
+            )
+
+
+def _commit_tree(worktree: Path, branch: str, tree_sha: str, message: str) -> None:
+    """Commit exactly tree_sha on branch, or leave the branch where it was."""
+    branch_now = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree)
+    if branch_now.returncode != 0 or branch_now.stdout.strip() != branch:
+        raise RuntimeError(f"Worktree is not on the run branch '{branch}'.")
+    before = _run_git(["rev-parse", "--verify", "HEAD"], cwd=worktree).stdout.strip()
+
+    # Replace whatever is staged: only the reviewed tree may be committed.
+    read_res = _run_git(["read-tree", tree_sha], cwd=worktree)
+    if read_res.returncode != 0:
+        raise RuntimeError(f"git read-tree failed: {read_res.stderr.strip()}")
+    _run_git(["update-index", "-q", "--refresh"], cwd=worktree)
+
+    if _run_git(["rev-parse", "HEAD^{tree}"], cwd=worktree).stdout.strip() != tree_sha:
+        commit_res = _run_git(["commit", "-m", message], cwd=worktree)
+        if commit_res.returncode != 0:
+            detail = commit_res.stderr.strip() or commit_res.stdout.strip()
+            raise RuntimeError(f"git commit failed: {detail}")
+
+    # A commit hook may have changed the content after review.
+    after = _run_git(["rev-parse", "HEAD^{tree}"], cwd=worktree).stdout.strip()
+    if after != tree_sha:
+        _run_git(["reset", "--soft", before], cwd=worktree)
+        raise RuntimeError(
+            "Committed content differs from the reviewed candidate (a commit hook changed it); "
+            "the commit was undone."
+        )
+
+
 def _deliver_run_locked(
     repo_path: Path,
     run_id: str,
@@ -572,6 +630,7 @@ def _deliver_run_locked(
         worktree,
         base_sha=state.base_sha,
         repo_identity=state.repo_identity,
+        persist_objects=True,
     )
     if snapshot.candidate_hash != state.verified_candidate_hash:
         state.status = RunStatus.BLOCKED
@@ -586,28 +645,24 @@ def _deliver_run_locked(
         worktree,
         approvals=_valid_approved_paths(state, snapshot),
         snapshot=snapshot,
-        trusted_repo_path=repo_path,
     )
     if not auth_res.passed:
         state.status = RunStatus.BLOCKED
         save_run(repo_path, state)
         raise ValueError(f"Pre-commit authority check failed: {auth_res.summary}")
 
-    if snapshot.changed_files:
-        add_res = _run_git(["add", "--", *snapshot.changed_files], cwd=worktree)
-        if add_res.returncode != 0:
-            state.status = RunStatus.BLOCKED
-            save_run(repo_path, state)
-            raise RuntimeError(f"git add failed: {add_res.stderr.strip()}")
-
-        staged_res = _run_git(["diff", "--cached", "--name-only"], cwd=worktree)
-        if staged_res.returncode == 0 and staged_res.stdout.strip():
-            msg = commit_message or f"aea({state.run_id}): {state.task[:60]}"
-            commit_res = _run_git(["commit", "-m", msg], cwd=worktree)
-            if commit_res.returncode != 0:
-                state.status = RunStatus.BLOCKED
-                save_run(repo_path, state)
-                raise RuntimeError(f"git commit failed: {commit_res.stderr.strip()}")
+    try:
+        _check_branch_history(worktree, state.base_sha)
+        _commit_tree(
+            worktree,
+            branch=state.branch,
+            tree_sha=snapshot.tree_sha,
+            message=commit_message or f"aea({state.run_id}): {state.task[:60]}",
+        )
+    except (RuntimeError, ValueError):
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise
 
     head_sha = _run_git(["rev-parse", "--verify", "HEAD"], cwd=worktree)
     branch_now = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree)

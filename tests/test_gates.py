@@ -136,14 +136,6 @@ def test_authority_default_deny_and_protected_paths(tmp_path: Path) -> None:
         assert classify_path(protected, DEFAULT_POLICY) == AuthorityDecision.APPROVAL_REQUIRED
 
 
-def test_authority_invalid_policy_fails_closed(tmp_path: Path) -> None:
-    (tmp_path / ".aea").mkdir()
-    (tmp_path / ".aea" / "authority.yaml").write_text("not: [valid: yaml", encoding="utf-8")
-    res = run_authority_gate(tmp_path, changed_files=["app/src/main/kotlin/Main.kt"])
-    assert not res.passed
-    assert res.status == "failed"
-
-
 def test_authority_ignores_modified_candidate_policy(tmp_path: Path) -> None:
     # Candidate modifies .aea/authority.yaml to allow everything -> must still be forbidden!
     (tmp_path / ".aea").mkdir()

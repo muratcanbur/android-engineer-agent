@@ -58,7 +58,7 @@ def export_codex(suite_dir: Path, output_dir: Path) -> list[Path]:
     codex_cfg = output_dir / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
-        'model_instructions_file = "AGENTS.md"\n'
+        # Codex reads AGENTS.md by itself; naming it in model_instructions_file breaks startup.
         'approval_policy = "on-request"\n',
         encoding="utf-8",
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 from aea.adapters import default_suite_dir, export_target
@@ -30,7 +31,8 @@ def test_export_all_platforms(tmp_path: Path) -> None:
 
     # Codex
     assert (tmp_path / "codex" / "AGENTS.md").exists()
-    assert (tmp_path / "codex" / ".codex" / "config.toml").exists()
+    codex_config = tomllib.loads((tmp_path / "codex" / ".codex" / "config.toml").read_text())
+    assert codex_config == {"approval_policy": "on-request"}
     assert (tmp_path / "codex" / ".agents" / "skills" / "jetpack-compose" / "SKILL.md").exists()
 
 

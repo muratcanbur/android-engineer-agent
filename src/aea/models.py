@@ -80,7 +80,7 @@ class Finding:
 class GateResult:
     gate: str
     passed: bool
-    status: str  # "passed" | "failed" | "skipped" | "approval_required"
+    status: str  # "passed" | "failed" | "unverified" | "unavailable" | "approval_required" | ...
     summary: str
     findings: list[Finding] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
@@ -89,6 +89,17 @@ class GateResult:
         data = asdict(self)
         data["findings"] = [f.to_dict() for f in self.findings]
         return data
+
+
+def snapshot_unavailable(gate: str, exc: Exception) -> GateResult:
+    """Fail-closed result for a gate that could not determine what changed."""
+    return GateResult(
+        gate=gate,
+        passed=False,
+        status="unavailable",
+        summary=f"Cannot determine the changes to check: {exc}",
+        findings=[Finding(severity="error", message=str(exc), rule=f"{gate}.git_error")],
+    )
 
 
 @dataclass

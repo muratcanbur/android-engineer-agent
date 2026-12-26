@@ -19,7 +19,10 @@ def test_supervised_pilot_end_to_end_on_sample_app(tmp_path: Path) -> None:
     repo = tmp_path / "pilot-sample-app"
     shutil.copytree(SAMPLE_APP, repo)
     gradlew = repo / "gradlew"
-    gradlew.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    # Reports the fixture's unit tests as executed, the way Gradle's plain console does.
+    gradlew.write_text(
+        "#!/usr/bin/env bash\necho '> Task :core:data:test'\nexit 0\n", encoding="utf-8"
+    )
     gradlew.chmod(0o755)
 
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)

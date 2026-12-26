@@ -14,6 +14,7 @@ from aea.gates.conventions_gate import run_conventions_gate
 from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
+from aea.hook import run_claude_hook
 from aea.installer import install_suite, uninstall_suite
 from aea.intelligence import (
     analyze_change_impact,
@@ -90,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--all", dest="run_all", action="store_true")
     p_gate.add_argument("--with-device", action="store_true")
     p_gate.add_argument("--check-only", action="store_true")
+
+    p_hook = sub.add_parser("hook", help="Pre-edit policy hook; reads the tool call on stdin.")
+    p_hook.add_argument("runtime", choices=["claude"])
 
     p_packet = sub.add_parser("review-packet", help="Output independent review packet JSON.")
     p_packet.add_argument("run_id")
@@ -233,6 +237,14 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(res.to_dict())
         return 0 if (res.passed or args.check_only) else 1
 
+    if args.command == "hook":
+        code, out, err = run_claude_hook(sys.stdin.read())
+        if out:
+            print(out)
+        if err:
+            print(err, file=sys.stderr)
+        return code
+
     if args.command == "review-packet":
         _print_json(build_review_packet(repo, args.run_id))
         return 0
@@ -252,13 +264,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "install":
-        res = install_suite(
-            target=args.target,
-            scope=args.scope,
-            project_dir=args.project_dir,
-            dry_run=args.dry_run,
-            on_conflict=args.on_conflict,
-        )
+        try:
+            res = install_suite(
+                target=args.target,
+                scope=args.scope,
+                project_dir=args.project_dir,
+                dry_run=args.dry_run,
+                on_conflict=args.on_conflict,
+            )
+        except (FileExistsError, ValueError) as exc:
+            _print_json({"error": str(exc), "status": "rejected"})
+            return 1
         _print_json(res)
         return 0
 

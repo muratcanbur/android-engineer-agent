@@ -15,6 +15,7 @@
 ## Install, Upgrade, and Uninstall Lifecycle
 
 - **Install**: `python3 -m aea install --target <antigravity|claude|codex|all> --scope <project|global> --on-conflict merge`
-- **Upgrade**: Re-running `install --on-conflict merge` updates AEA-managed blocks/files while preserving user-authored sections in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/settings.json`, and `.codex/config.toml`.
-- **Uninstall**: `python3 -m aea uninstall --scope <project|global>` removes only AEA-managed files recorded in the install manifest and leaves user files untouched.
+- **Conflicts**: A file that AEA did not write, or that you changed since, is never silently replaced. `merge` keeps it and lists it under `skipped`; `overwrite` copies it to `.aea/backups/` first; `fail` installs nothing.
+- **Upgrade**: Re-running `install --on-conflict merge` updates untouched AEA files and the AEA sections in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `.claude/settings.json`.
+- **Uninstall**: `python3 -m aea uninstall --scope <project|global>` removes AEA's files, sections and Claude hook, restores files that `overwrite` backed up, and keeps files you changed.
 - **MCP Registration**: Register `{"command": "python3", "args": ["-m", "aea", "mcp"]}` in your runtime's MCP config.

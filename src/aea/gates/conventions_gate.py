@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from aea.models import Finding, GateResult
-from aea.snapshot import ChangeSnapshot
+from aea.models import Finding, GateResult, snapshot_unavailable
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_uncommitted
 
 _WEAKENING_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -44,52 +43,27 @@ def run_conventions_gate(
 ) -> GateResult:
     """Verify conventions discovery and ensure no check-weakening patterns were added."""
     convention_files = discover_convention_files(worktree_path)
+    added: list[tuple[str | None, str]] = []
     if diff_text is not None:
-        effective_diff = diff_text
-    elif snapshot is not None:
-        effective_diff = snapshot.diff_text
+        current_file: str | None = None
+        for raw in diff_text.splitlines():
+            if raw.startswith("+++ b/"):
+                current_file = raw[6:]
+            elif raw.startswith("+") and not raw.startswith("+++"):
+                added.append((current_file, raw[1:]))
     else:
-        res = subprocess.run(
-            ["git", "diff", "-U0", "HEAD"],
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            return GateResult(
-                gate="conventions",
-                passed=False,
-                status="unavailable",
-                summary=f"Git diff failed in conventions gate: {res.stderr.strip()}",
-                findings=[
-                    Finding(
-                        severity="error",
-                        message="Failed to inspect git diff in conventions gate.",
-                        rule="conventions.git_error",
-                    )
-                ],
-                evidence={"convention_files": convention_files},
-            )
-        effective_diff = res.stdout
+        if snapshot is None:
+            try:
+                snapshot = capture_uncommitted(worktree_path)
+            except SnapshotError as exc:
+                return snapshot_unavailable("conventions", exc)
+        added = [(f, text) for f, lines in snapshot.added_lines.items() for _, text in lines]
 
     findings: list[Finding] = []
-    current_file: str | None = None
-    for raw in effective_diff.splitlines():
-        if raw.startswith("+++ b/"):
-            current_file = raw[6:]
-        elif raw.startswith("+") and not raw.startswith("+++"):
-            line = raw[1:]
-            for rule_id, pattern, msg in _WEAKENING_PATTERNS:
-                if pattern.search(line):
-                    findings.append(
-                        Finding(
-                            severity="error",
-                            message=msg,
-                            file=current_file,
-                            rule=rule_id,
-                        )
-                    )
+    for file, line in added:
+        for rule_id, pattern, msg in _WEAKENING_PATTERNS:
+            if pattern.search(line):
+                findings.append(Finding(severity="error", message=msg, file=file, rule=rule_id))
 
     if findings:
         return GateResult(

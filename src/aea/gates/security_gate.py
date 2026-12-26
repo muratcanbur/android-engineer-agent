@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from aea.models import Finding, GateResult
-from aea.snapshot import ChangeSnapshot
+from aea.models import Finding, GateResult, snapshot_unavailable
+from aea.snapshot import ChangeSnapshot, SnapshotError, capture_uncommitted
 
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
@@ -44,33 +43,6 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
-def _added_lines_by_file(worktree_path: Path) -> dict[str, list[tuple[int, str]]]:
-    res = subprocess.run(
-        ["git", "diff", "-U0", "HEAD"],
-        cwd=worktree_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return {}
-
-    result: dict[str, list[tuple[int, str]]] = {}
-    current_file: str | None = None
-    line_no = 0
-    for raw in res.stdout.splitlines():
-        if raw.startswith("+++ b/"):
-            current_file = raw[6:]
-            result.setdefault(current_file, [])
-        elif raw.startswith("@@ "):
-            m = re.search(r"\+(\d+)", raw)
-            line_no = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and not raw.startswith("+++") and current_file:
-            result[current_file].append((line_no, raw[1:]))
-            line_no += 1
-    return result
-
-
 def run_security_gate(
     worktree_path: Path,
     added_lines: dict[str, list[tuple[int, str]]] | None = None,
@@ -79,10 +51,13 @@ def run_security_gate(
     """Scan added lines in git diff or canonical snapshot for security anti-patterns."""
     if added_lines is not None:
         by_file = added_lines
-    elif snapshot is not None:
-        by_file = {k: list(v) for k, v in snapshot.added_lines.items()}
     else:
-        by_file = _added_lines_by_file(worktree_path)
+        if snapshot is None:
+            try:
+                snapshot = capture_uncommitted(worktree_path)
+            except SnapshotError as exc:
+                return snapshot_unavailable("security", exc)
+        by_file = {k: list(v) for k, v in snapshot.added_lines.items()}
     findings: list[Finding] = []
 
     for rel_file, lines in by_file.items():

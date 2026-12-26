@@ -90,3 +90,45 @@ def test_untracked_weakened_test_blocks_implement(tmp_path: Path) -> None:
     assert st.status == RunStatus.BLOCKED
     by_gate = {r.gate: r for r in results}
     assert by_gate["conventions"].passed is False
+
+
+def _gradle_project(root: Path, console: str) -> Path:
+    (root / "settings.gradle.kts").write_text(
+        'include(":app", ":core:data", ":tools")\n', encoding="utf-8"
+    )
+    for module, source_set in (("app", "test"), ("core/data", "test"), ("tools", "testFixtures")):
+        sources = root / module / "src" / source_set / "kotlin"
+        sources.mkdir(parents=True)
+        (sources / "SomeTest.kt").write_text("class SomeTest\n", encoding="utf-8")
+        (root / module / "build.gradle.kts").write_text("plugins { }\n", encoding="utf-8")
+    gw = root / "gradlew"
+    gw.write_text(f"#!/bin/sh\ncat <<'EOF'\n{console}\nEOF\n", encoding="utf-8")
+    gw.chmod(0o755)
+    return root
+
+
+def test_gradle_gate_is_unverified_when_a_module_was_not_tested(tmp_path: Path) -> None:
+    console = (
+        "> Task :app:testDebugUnitTest UP-TO-DATE\n"
+        "> Task :core:data:compileTestKotlin\n"
+        "> Task :core:data:test NO-SOURCE"
+    )
+    res = run_gradle_gate(_gradle_project(tmp_path, console))
+    assert (res.passed, res.status) == (False, "unverified")
+    assert res.evidence["tested_modules"] == [":app"]
+    assert res.evidence["untested_modules"] == [":core:data"]
+
+
+def test_gradle_gate_passes_when_every_tested_module_ran(tmp_path: Path) -> None:
+    console = "> Task :app:testFreeDebugUnitTest\n> Task :core:data:test FROM-CACHE"
+    res = run_gradle_gate(_gradle_project(tmp_path, console))
+    assert (res.passed, res.status) == (True, "passed")
+
+
+def test_gradle_gate_ignores_tests_of_separate_builds(tmp_path: Path) -> None:
+    root = _gradle_project(tmp_path, "> Task :app:test\n> Task :core:data:test")
+    nested = root / "samples" / "demo"
+    (nested / "src" / "test").mkdir(parents=True)
+    (nested / "src" / "test" / "DemoTest.kt").write_text("class DemoTest\n", encoding="utf-8")
+    (nested / "settings.gradle").write_text("", encoding="utf-8")
+    assert run_gradle_gate(root).passed
