@@ -45,7 +45,7 @@ guess; report it as such in `not_verified` if you could not measure.
 
 - Macrobenchmark and Baseline Profiles if the project has the modules: startup and scroll metrics,
   and regenerate the profile when hot paths change. These run on a device.
-- `device_logcat` for `Choreographer` skipped frames, StrictMode violations, GC pressure.
+- `adb logcat` for `Choreographer` skipped frames, StrictMode violations, GC pressure.
 - `adb shell am start -W` total time for a rough startup number (use the same build type each time;
   debug builds are much slower than release and are not representative).
 - LeakCanary in debug builds reports leaks in logcat if the project includes it.

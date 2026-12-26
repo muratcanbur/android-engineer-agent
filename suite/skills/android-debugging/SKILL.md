@@ -18,9 +18,9 @@ attempts at the same failure mean you are guessing: stop editing and investigate
 4. Fix the cause, not the symptom. Then re-run the same reproduction, and the wider gates.
 5. Ask why it was possible: missing test? Add it.
 
-## Build failures (`gradle_run`, `gate_run`)
+## Build failures (`aea_gate_run`, `python3 -m aea gate gradle`)
 
-- Structured `errors` give file:line. Open that line. `what_went_wrong` and `log_file` have the rest.
+- Structured `findings` give `file:line`. Open that line and inspect the Gradle compiler/lint output.
 - Unresolved reference: wrong import, missing dependency on the module, `internal`/`private`
   visibility across modules, or generated code that failed earlier (look for a KSP/kapt error above).
 - KSP/kapt/Hilt errors: read the processor's message, not the downstream "cannot find symbol".
@@ -43,17 +43,12 @@ attempts at the same failure mean you are guessing: stop editing and investigate
 - A failure that existed before your change is reported as pre-existing by the gate. Do not fix it
   unasked; mention it.
 
-## Runtime (device tools)
+## Runtime (device tools via `adb` / `android` CLI)
 
-- `app_launch` clears the log first; then `device_logcat(package=...)` returns the app's warnings,
-  errors and any crash trace. `level="D"` and `grep` to follow a specific tag.
-- Crash on start: the trace's `Caused by` is usually DI graph, missing manifest entry, theme/resource
-  inflation, or an exception in `Application.onCreate`.
-- Wrong UI: `device_ui` shows what is actually on screen (text, ids, enabled/checked, coordinates);
-  `device_screenshot` shows how it looks. Compare with the state you expect, then trace back:
-  is the state wrong (ViewModel/data) or the rendering (composable)?
-- Reproduce lifecycle bugs: rotate (`device_input key=...` or settings), background/foreground,
-  kill the process while backgrounded and return.
+- Clear logcat (`adb logcat -c`), launch the app (`adb shell am start ...`), then inspect `adb logcat` for the app's warnings, errors, and crash traces.
+- Crash on start: the trace's `Caused by` is usually DI graph, missing manifest entry, theme/resource inflation, or an exception in `Application.onCreate`.
+- Wrong UI: inspect the view hierarchy (`adb shell uiautomator dump` / `android layout`) to see what is on screen (text, ids, enabled/checked, bounds), and capture screenshots (`adb exec-out screencap -p`) to verify visual layout. Trace back: is the state wrong (ViewModel/data) or the rendering (composable)?
+- Reproduce lifecycle bugs: rotate (`adb shell settings put system user_rotation ...`), background/foreground (`adb shell input keyevent KEYCODE_HOME`), kill the process while backgrounded and return.
 - ANR/jank: main-thread I/O or lock contention. Look for StrictMode violations and long frames in the log.
 - Add temporary logging if needed, with a unique tag, and remove it before submitting.
 
