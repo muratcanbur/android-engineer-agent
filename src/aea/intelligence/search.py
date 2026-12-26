@@ -20,10 +20,77 @@ _IGNORED_DIRS = {
 }
 
 _CODE_EXTS = {".kt", ".java", ".xml"}
-_DECL_RE = re.compile(
-    r"^\s*(?:(?:public|private|internal|protected|open|abstract|sealed|data|enum|suspend|override)\s+)*"
-    r"(?:class|interface|object|fun|val|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
+COVERAGE_LIMITS = (
+    "Regex-based line-level parser; multi-line signatures, local/anonymous declarations, "
+    "and KSP/kapt-generated symbols are not resolved (partial coverage)."
 )
+
+_MODIFIERS_RE = re.compile(
+    r"^\s*(?:(?:public|private|internal|protected|open|abstract|sealed|data|enum|"
+    r"value|inline|noinline|crossinline|operator|infix|tailrec|external|expect|"
+    r"actual|const|lateinit|suspend|override|final|static|synchronized|native|"
+    r"strictfp|transient|volatile|annotation|inner)\s+)*"
+)
+_KT_TYPE_OR_PROP_RE = re.compile(
+    r"^(?:(?:fun\s+)?(?:class|interface|object|typealias|val|var))\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_KT_COMPANION_RE = re.compile(r"^companion\s+object(?:\s+([A-Za-z_][A-Za-z0-9_]*))?")
+_KT_FUN_RE = re.compile(
+    r"^fun\s+"
+    r"(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?"  # optional generic params
+    r"(?:[A-Za-z_][A-Za-z0-9_?.]*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\.\s*)?"  # optional receiver
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|<|$)"
+)
+_JAVA_TYPE_RE = re.compile(
+    r"^(?:@interface|class|interface|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_JAVA_METHOD_RE = re.compile(
+    r"^(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s+)?"
+    r"[A-Za-z_][A-Za-z0-9_.$]*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?(?:\[\])*\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+_JAVA_KEYWORDS = {
+    "if",
+    "for",
+    "while",
+    "switch",
+    "catch",
+    "return",
+    "new",
+    "throw",
+    "assert",
+    "synchronized",
+}
+
+
+def _extract_declaration(line: str, suffix: str) -> tuple[str, str] | None:
+    """Extract (symbol_name, kind) from a single Kotlin or Java declaration line."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith(("//", "/*", "*", "import ", "package ")):
+        return None
+    rest = _MODIFIERS_RE.sub("", stripped)
+    if suffix == ".kt":
+        m_comp = _KT_COMPANION_RE.match(rest)
+        if m_comp:
+            return (m_comp.group(1) or "Companion"), "companion_object"
+        m_fun = _KT_FUN_RE.match(rest)
+        if m_fun:
+            return m_fun.group(1), "function"
+        m_type = _KT_TYPE_OR_PROP_RE.match(rest)
+        if m_type:
+            kw = rest.split(None, 1)[0]
+            return m_type.group(1), kw
+        return None
+
+    if suffix == ".java":
+        m_jtype = _JAVA_TYPE_RE.match(rest)
+        if m_jtype:
+            kw = rest.split(None, 1)[0].lstrip("@")
+            return m_jtype.group(1), kw
+        m_jmeth = _JAVA_METHOD_RE.match(rest)
+        if m_jmeth and m_jmeth.group(1) not in _JAVA_KEYWORDS:
+            return m_jmeth.group(1), "method"
+    return None
 
 
 def _iter_code_files(root: Path, path_prefix: str | None = None) -> list[Path]:
@@ -74,13 +141,23 @@ def find_symbols(
             stripped = line.strip()
             if ann_token and ann_token in stripped:
                 pending_ann = True
-            m = _DECL_RE.match(line)
-            if m:
-                sym = m.group(1)
+            extracted = _extract_declaration(line, path.suffix)
+            if extracted:
+                sym, kind = extracted
                 ann_ok = (ann_token is None) or pending_ann or (ann_token in stripped)
                 query_ok = (query is None) or (query.lower() in sym.lower())
                 if ann_ok and query_ok:
-                    results.append({"file": rel, "line": idx, "symbol": sym, "signature": stripped})
+                    results.append(
+                        {
+                            "file": rel,
+                            "line": idx,
+                            "symbol": sym,
+                            "kind": kind,
+                            "signature": stripped,
+                            "parser_mode": "regex_partial",
+                            "partial": True,
+                        }
+                    )
                     if len(results) >= limit:
                         return results
                 pending_ann = False
@@ -126,11 +203,17 @@ def code_outline(project_root: Path, rel_path: str) -> dict[str, Any]:
     lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     declarations: list[dict[str, Any]] = []
     for idx, line in enumerate(lines, start=1):
-        m = _DECL_RE.match(line)
-        if m:
-            declarations.append({"line": idx, "symbol": m.group(1), "signature": line.strip()})
+        extracted = _extract_declaration(line, target.suffix)
+        if extracted:
+            sym, kind = extracted
+            declarations.append(
+                {"line": idx, "symbol": sym, "kind": kind, "signature": line.strip()}
+            )
     return {
         "file": target.relative_to(root).as_posix(),
         "line_count": len(lines),
+        "coverage": "partial",
+        "parser_mode": "regex_partial",
+        "coverage_limits": COVERAGE_LIMITS,
         "declarations": declarations,
     }
