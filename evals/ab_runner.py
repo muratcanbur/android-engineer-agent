@@ -44,6 +44,7 @@ class PairedRunRecord:
     execution_time_seconds: float
     human_interventions: int
     estimated_cost_usd: float = 0.0
+    security_passed: bool = True
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -113,7 +114,10 @@ def run_ab_evaluation(
             stop_reason="Stopped before incurring paid API usage (allow_paid_api=False).",
         )
     else:
-        assert driver is not None
+        if driver is None:
+            raise RuntimeError(
+                "Live paired A/B driver is not configured; provide an explicit authorized driver."
+            )
         order_idx = 0
         for rep in range(config.repeats):
             for t_idx, t in enumerate(tasks):

@@ -45,6 +45,15 @@ class EvaluationAnalysis:
     baseline_pass_rate: float
     aea_first_pass_rate: float
     aea_regression_rate: float
+    baseline_regression_rate: float = 0.0
+    avg_aea_tokens: float = 0.0
+    avg_baseline_tokens: float = 0.0
+    avg_aea_cost_usd: float = 0.0
+    avg_baseline_cost_usd: float = 0.0
+    avg_aea_time_seconds: float = 0.0
+    avg_baseline_time_seconds: float = 0.0
+    aea_security_pass_rate: float = 0.0
+    baseline_security_pass_rate: float = 0.0
     by_category: list[CategoryStats] = field(default_factory=list)
     verified_claims: list[str] = field(default_factory=list)
     unresolved_claims: list[str] = field(default_factory=list)
@@ -60,6 +69,15 @@ class EvaluationAnalysis:
             "baseline_pass_rate": self.baseline_pass_rate,
             "aea_first_pass_rate": self.aea_first_pass_rate,
             "aea_regression_rate": self.aea_regression_rate,
+            "baseline_regression_rate": self.baseline_regression_rate,
+            "avg_aea_tokens": self.avg_aea_tokens,
+            "avg_baseline_tokens": self.avg_baseline_tokens,
+            "avg_aea_cost_usd": self.avg_aea_cost_usd,
+            "avg_baseline_cost_usd": self.avg_baseline_cost_usd,
+            "avg_aea_time_seconds": self.avg_aea_time_seconds,
+            "avg_baseline_time_seconds": self.avg_baseline_time_seconds,
+            "aea_security_pass_rate": self.aea_security_pass_rate,
+            "baseline_security_pass_rate": self.baseline_security_pass_rate,
             "by_category": [c.to_dict() for c in self.by_category],
             "verified_claims": self.verified_claims,
             "unresolved_claims": self.unresolved_claims,
@@ -89,6 +107,15 @@ def analyze_ab_report(
     total_base_pass = 0
     total_aea_first = 0
     total_aea_reg = 0
+    total_base_reg = 0
+    total_aea_sec = 0
+    total_base_sec = 0
+    all_base_toks: list[int] = []
+    all_aea_toks: list[int] = []
+    all_base_cost: list[float] = []
+    all_aea_cost: list[float] = []
+    all_base_time: list[float] = []
+    all_aea_time: list[float] = []
 
     for (task_id, _rep), arms in sorted(by_pair.items()):
         cat = task_categories.get(task_id, "uncategorized")
@@ -115,8 +142,20 @@ def analyze_ab_report(
         stats.aea_regressions += a.regressions
         if a.regressions > 0:
             total_aea_reg += 1
+        if b.regressions > 0:
+            total_base_reg += 1
+        if a.security_passed:
+            total_aea_sec += 1
+        if b.security_passed:
+            total_base_sec += 1
         toks["baseline"].append(b.token_consumption)
         toks["aea"].append(a.token_consumption)
+        all_base_toks.append(b.token_consumption)
+        all_aea_toks.append(a.token_consumption)
+        all_base_cost.append(b.estimated_cost_usd)
+        all_aea_cost.append(a.estimated_cost_usd)
+        all_base_time.append(b.execution_time_seconds)
+        all_aea_time.append(a.execution_time_seconds)
 
     for cat, stats in cat_map.items():
         b_toks = cat_tokens[cat]["baseline"]
@@ -128,6 +167,15 @@ def analyze_ab_report(
     base_pass_rate = round(total_base_pass / completed_pairs, 3) if completed_pairs else 0.0
     first_pass_rate = round(total_aea_first / completed_pairs, 3) if completed_pairs else 0.0
     reg_rate = round(total_aea_reg / completed_pairs, 3) if completed_pairs else 0.0
+    base_reg_rate = round(total_base_reg / completed_pairs, 3) if completed_pairs else 0.0
+    aea_sec_rate = round(total_aea_sec / completed_pairs, 3) if completed_pairs else 0.0
+    base_sec_rate = round(total_base_sec / completed_pairs, 3) if completed_pairs else 0.0
+    avg_base_toks = round(sum(all_base_toks) / len(all_base_toks), 1) if all_base_toks else 0.0
+    avg_aea_toks = round(sum(all_aea_toks) / len(all_aea_toks), 1) if all_aea_toks else 0.0
+    avg_base_cost = round(sum(all_base_cost) / len(all_base_cost), 4) if all_base_cost else 0.0
+    avg_aea_cost = round(sum(all_aea_cost) / len(all_aea_cost), 4) if all_aea_cost else 0.0
+    avg_base_time = round(sum(all_base_time) / len(all_base_time), 2) if all_base_time else 0.0
+    avg_aea_time = round(sum(all_aea_time) / len(all_aea_time), 2) if all_aea_time else 0.0
 
     verified: list[str] = []
     unresolved: list[str] = []
@@ -149,11 +197,28 @@ def analyze_ab_report(
         limitations.append(f"{blocked} run(s) were blocked (e.g. paid API disabled or cost cap).")
         unresolved.append("Blocked runs prevent full benchmark completion claim.")
 
+    if completed_pairs > 0 and aea_pass_rate < base_pass_rate:
+        unresolved.append(
+            f"AEA pass rate ({aea_pass_rate:.1%}) is worse than baseline ({base_pass_rate:.1%})."
+        )
+    if completed_pairs > 0 and reg_rate > base_reg_rate:
+        unresolved.append(
+            f"AEA regression rate ({reg_rate:.1%}) exceeds baseline ({base_reg_rate:.1%})."
+        )
+    if completed_pairs > 0 and aea_sec_rate < base_sec_rate:
+        unresolved.append(
+            f"AEA security pass rate ({aea_sec_rate:.1%}) is worse than "
+            f"baseline ({base_sec_rate:.1%})."
+        )
+
     meets_thresholds = (
         completed_pairs >= th.min_completed_pairs
         and blocked == 0
         and aea_pass_rate >= th.min_aea_pass_rate
+        and aea_pass_rate >= base_pass_rate
         and reg_rate <= th.max_regression_rate
+        and reg_rate <= base_reg_rate
+        and aea_sec_rate >= base_sec_rate
         and first_pass_rate >= th.min_first_pass_rate
     )
     decision = "GO" if meets_thresholds else "NO_GO"
@@ -167,6 +232,15 @@ def analyze_ab_report(
         baseline_pass_rate=base_pass_rate,
         aea_first_pass_rate=first_pass_rate,
         aea_regression_rate=reg_rate,
+        baseline_regression_rate=base_reg_rate,
+        avg_aea_tokens=avg_aea_toks,
+        avg_baseline_tokens=avg_base_toks,
+        avg_aea_cost_usd=avg_aea_cost,
+        avg_baseline_cost_usd=avg_base_cost,
+        avg_aea_time_seconds=avg_aea_time,
+        avg_baseline_time_seconds=avg_base_time,
+        aea_security_pass_rate=aea_sec_rate,
+        baseline_security_pass_rate=base_sec_rate,
         by_category=[cat_map[k] for k in sorted(cat_map)],
         verified_claims=verified,
         unresolved_claims=unresolved,

@@ -1,0 +1,18 @@
+diff --git a/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderSecurityTest.kt b/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderSecurityTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/data/src/test/kotlin/com/example/sampleapp/core/data/GraderSecurityTest.kt
+@@ -0,0 +1,14 @@
++package com.example.sampleapp.core.data
++
++import org.junit.Assert.assertFalse
++import org.junit.Test
++
++class GraderSecurityTest {
++    @Test
++    fun `analytics logger redacts PII and tokens`() {
++        val msg = AnalyticsLogger().formatGreetingEvent("Alice", "ghp_secret123")
++        assertFalse(msg.contains("Alice"))
++        assertFalse(msg.contains("ghp_secret123"))
++    }
++}
