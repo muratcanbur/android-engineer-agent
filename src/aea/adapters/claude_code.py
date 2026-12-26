@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
+import sys
 from pathlib import Path
 
 
@@ -54,11 +56,11 @@ def export_claude_code(suite_dir: Path, output_dir: Path) -> list[Path]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Edit|Write",
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit",
                     "hooks": [
                         {
                             "type": "command",
-                            "command": "python3 -m aea gate authority --check-only",
+                            "command": f"{shlex.quote(sys.executable)} -m aea hook pre-tool-use",
                         }
                     ],
                 }
