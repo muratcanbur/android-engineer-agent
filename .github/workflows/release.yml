@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_release:
+        description: "Type 'yes' to authorize release artifact build and publication"
+        required: true
+        default: "no"
+
+jobs:
+  build-and-verify:
+    if: ${{ github.event.inputs.confirm_release == 'yes' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install locked dependencies and verify tests
+        run: |
+          uv sync --extra dev --frozen
+          uv run ruff check .
+          uv run pytest -q
+
+      - name: Build wheel, sdist, and deterministic platform bundles
+        run: |
+          mkdir -p dist/bundles
+          uv build --out-dir dist
+          python3 -m venv /tmp/aea-clean-venv
+          /tmp/aea-clean-venv/bin/pip install --quiet dist/*.whl
+          /tmp/aea-clean-venv/bin/aea export --target all --output dist/bundles
+          # Upgrade smoke check
+          /tmp/aea-clean-venv/bin/pip install --quiet --upgrade --force-reinstall dist/*.whl
+          for target in antigravity claude codex; do
+            tar --sort=name --mtime='UTC 2026-01-01' -czf "dist/aea-${target}.tar.gz" -C dist/bundles "${target}"
+          done
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aea-release-artifacts
+          path: dist/

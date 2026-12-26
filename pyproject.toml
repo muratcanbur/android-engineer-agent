@@ -7,6 +7,7 @@ name = "android-engineer-agent"
 version = "0.1.0"
 description = "CLI-independent, multi-platform Android engineering agent suite with spec-driven workflows and automated verification gates."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "pyyaml>=6.0.1",
