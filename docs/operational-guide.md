@@ -45,6 +45,7 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 
 - **CLI**: `start`, `status`, `approve`, `submit`, `gate`, `review-packet`, `deliver`, `recover`, `export`, `install`, `uninstall`, `profile`, `modules`, `conventions`, `impact`, `code {symbols,references,outline}` (partial regex-based static coverage), `mcp`.
 - **MCP Tools**: `aea_start`, `aea_status`, `aea_approve` (blocked), `aea_submit`, `aea_gate_run`, `aea_review_packet`, `aea_deliver`, `aea_project_profile`, `aea_project_modules`, `aea_conventions_get`, `aea_code_symbols`, `aea_code_references`, `aea_code_outline`.
+- **Protocol & Error Contract**: Both CLI and MCP return structured, secret-redacted JSON errors (`{"error": ..., "status": ...}`) without raw tracebacks; MCP supports `initialize`, `ping`, `tools/list`, `tools/call`, and silently ignores JSON-RPC notifications (messages without `id`).
 
 ## 4. Android Support Matrix & Limitations
 

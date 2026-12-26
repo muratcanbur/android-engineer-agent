@@ -181,7 +181,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
+    try:
+        return _dispatch(args, repo)
+    except Exception as exc:  # noqa: BLE001
+        _print_json(
+            {
+                "error": redact_secrets(str(exc)),
+                "status": "error",
+                "error_type": type(exc).__name__,
+            }
+        )
+        return 1
 
+
+def _dispatch(args: argparse.Namespace, repo: Path) -> int:
     if args.command == "start":
         state = start_run(
             task=args.task,

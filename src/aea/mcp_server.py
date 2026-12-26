@@ -17,6 +17,7 @@ from aea.intelligence import (
     find_symbols,
 )
 from aea.models import Stage, TaskSize
+from aea.verification.evidence import redact_secrets
 from aea.workflow import (
     build_review_packet,
     deliver_run,
@@ -261,8 +262,10 @@ def handle_request(req: Any, repo_path: Path) -> dict[str, Any] | None:
             "id": req_id,
             "error": {"code": -32600, "message": "Invalid Request: missing string 'method'."},
         }
-    if method == "notifications/initialized":
+    if "id" not in req or (method.startswith("notifications/") and req_id is None):
         return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "initialize":
         return {
             "jsonrpc": "2.0",
@@ -299,12 +302,17 @@ def handle_request(req: Any, repo_path: Path) -> dict[str, Any] | None:
                 },
             }
         except Exception as exc:  # noqa: BLE001
+            err_payload = {
+                "error": redact_secrets(str(exc)),
+                "status": "error",
+                "error_type": type(exc).__name__,
+            }
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
                     "isError": True,
-                    "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}],
+                    "content": [{"type": "text", "text": json.dumps(err_payload)}],
                 },
             }
     return {
