@@ -336,10 +336,10 @@ def execute_planned_task(
             if p.is_file():
                 digests[rel] = _sha256_file(p)
 
-    # Fail closed if a unit_test task reports exit 0 but JUnit is malformed or stale
-    if junit and junit.status in ("executed_failed", "malformed", "stale"):
+    # Fail closed if unit_test or lint has missing, empty, failed, malformed, or stale reports
+    if junit and junit.status != "executed_passed":
         status = "failed"
-    if lint and lint.status in ("failed", "malformed", "stale"):
+    if lint and lint.status != "passed":
         status = "failed"
 
     return TaskExecutionEvidence(
