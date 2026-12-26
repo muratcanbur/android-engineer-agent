@@ -27,13 +27,15 @@ from aea.intelligence import (
 from aea.mcp_server import run_stdio_mcp
 from aea.models import Stage, TaskSize
 from aea.snapshot import capture_snapshot, resolve_git_identity
-from aea.verification.evidence import redact_secrets
+from aea.verification.evidence import redact_secrets, redact_structure
+from aea.verify import verify_changes
 from aea.workflow import (
     approve_paths,
     build_review_packet,
     deliver_run,
     load_run,
     recover_run_state,
+    resolve_trust_mode,
     start_run,
     submit_stage,
 )
@@ -103,6 +105,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--all", dest="run_all", action="store_true")
     p_gate.add_argument("--with-device", action="store_true")
     p_gate.add_argument("--check-only", action="store_true")
+
+    p_verify = sub.add_parser(
+        "verify",
+        help="Check the current changes: safety, conventions and the affected modules.",
+        description="Exit codes: 0 passed or no changes, 1 failed, 2 needs approval, 3 incomplete.",
+    )
+    p_verify.add_argument(
+        "--base", default=None, help="Branch or commit to compare with (default: default branch)."
+    )
+    p_verify.add_argument(
+        "--approve",
+        nargs="+",
+        default=[],
+        metavar="PATH",
+        help="Approve changed files that need it (interactive terminal only).",
+    )
+    p_verify.add_argument("--with-device", action="store_true", help="Also run device tests.")
+    p_verify.add_argument("--json", action="store_true", help="Print the full result as JSON.")
 
     p_hook = sub.add_parser("hook", help="Runtime hook entrypoints (fail-closed).")
     hook_sub = p_hook.add_subparsers(dest="hook_command", required=True)
@@ -281,6 +301,23 @@ def _dispatch(args: argparse.Namespace, repo: Path) -> int:
         res = gate_map[args.name]()
         _print_json(res.to_dict())
         return 0 if res.passed else 1
+
+    if args.command == "verify":
+        if args.approve:
+            if not sys.stdin.isatty():
+                raise PermissionError(
+                    "--approve requires an interactive terminal; agents cannot approve changes."
+                )
+            if resolve_trust_mode() == "enforced":
+                raise PermissionError("--approve is not available in enforced trust mode.")
+        result = verify_changes(
+            repo, base=args.base, approvals=args.approve, with_device=args.with_device
+        )
+        if args.json:
+            _print_json(redact_structure(result.to_dict()))
+        else:
+            print(redact_secrets(result.to_text()))
+        return result.exit_code
 
     if args.command == "hook":
         if args.hook_command == "pre-tool-use":

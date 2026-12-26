@@ -13,6 +13,49 @@ from aea.models import GateResult, Stage
 from aea.snapshot import ChangeSnapshot
 
 
+def _stopped_by_safety_gate(results: list[GateResult]) -> bool:
+    return any(not r.passed for r in results if r.gate in ("authority", "security"))
+
+
+def run_check_gates(
+    worktree_path: Path,
+    approvals: list[str] | None = None,
+    with_device: bool = False,
+    snapshot: ChangeSnapshot | None = None,
+    trusted_repo_path: Path | None = None,
+    project_subpath: str = "",
+) -> list[GateResult]:
+    """Run authority, security, conventions and, if the first two pass, Gradle."""
+    results = [
+        run_authority_gate(
+            worktree_path,
+            approvals=approvals,
+            snapshot=snapshot,
+            trusted_repo_path=trusted_repo_path,
+        ),
+        run_security_gate(worktree_path, snapshot=snapshot),
+        run_conventions_gate(worktree_path, snapshot=snapshot, approvals=approvals),
+    ]
+    if _stopped_by_safety_gate(results):
+        blocked = GateResult(
+            gate="gradle",
+            passed=False,
+            status="blocked",
+            summary="Blocked before Gradle execution: safety gates failed.",
+            evidence={"blocked_by_safety_gate": True},
+        )
+        return [*results, blocked]
+    gradle = run_gradle_gate(
+        worktree_path,
+        with_device=with_device,
+        approvals=approvals,
+        snapshot=snapshot,
+        trusted_repo_path=trusted_repo_path,
+        project_subpath=project_subpath,
+    )
+    return [*results, gradle]
+
+
 def run_gates_for_stage(
     stage: Stage,
     worktree_path: Path,
@@ -52,43 +95,25 @@ def run_gates_for_stage(
         ]
 
     if stage == Stage.VERIFY:
-        auth_res = run_authority_gate(
+        results = run_check_gates(
             worktree_path,
             approvals=approvals,
-            snapshot=snapshot,
-            trusted_repo_path=trusted_repo_path,
-        )
-        sec_res = run_security_gate(worktree_path, snapshot=snapshot)
-        conv_res = run_conventions_gate(worktree_path, snapshot=snapshot)
-        if not auth_res.passed or not sec_res.passed:
-            blocked_gradle = GateResult(
-                gate="gradle",
-                passed=False,
-                status="blocked",
-                summary="Blocked before Gradle execution: safety gates failed.",
-                evidence={"blocked_by_safety_gate": True},
-            )
-            return [auth_res, sec_res, conv_res, blocked_gradle]
-        gradle_res = run_gradle_gate(
-            worktree_path,
             with_device=with_device,
-            approvals=approvals,
             snapshot=snapshot,
             trusted_repo_path=trusted_repo_path,
             project_subpath=project_subpath,
         )
+        if _stopped_by_safety_gate(results):
+            return results
         return [
-            auth_res,
-            sec_res,
-            conv_res,
-            gradle_res,
+            *results,
             run_spec_gate(
                 worktree_path,
                 run_dir=run_dir,
                 artifacts=artifacts,
                 require_spec=require_spec,
                 snapshot=snapshot,
-                engine_task_evidences=gradle_res.evidence.get("task_evidences"),
+                engine_task_evidences=results[-1].evidence.get("task_evidences"),
             ),
         ]
 
@@ -115,40 +140,22 @@ def run_all_gates(
     trusted_repo_path: Path | None = None,
 ) -> list[GateResult]:
     """Run the full verification gate suite, stopping before Gradle if safety gates fail."""
-    auth_res = run_authority_gate(
+    results = run_check_gates(
         worktree_path,
-        approvals=approvals or [],
-        snapshot=snapshot,
-        trusted_repo_path=trusted_repo_path,
-    )
-    sec_res = run_security_gate(worktree_path, snapshot=snapshot)
-    conv_res = run_conventions_gate(worktree_path, snapshot=snapshot)
-    if not auth_res.passed or not sec_res.passed:
-        blocked_gradle = GateResult(
-            gate="gradle",
-            passed=False,
-            status="blocked",
-            summary="Blocked before Gradle execution: safety gates failed.",
-            evidence={"blocked_by_safety_gate": True},
-        )
-        return [auth_res, sec_res, conv_res, blocked_gradle]
-    gradle_res = run_gradle_gate(
-        worktree_path,
-        with_device=with_device,
         approvals=approvals,
+        with_device=with_device,
         snapshot=snapshot,
         trusted_repo_path=trusted_repo_path,
     )
+    if _stopped_by_safety_gate(results):
+        return results
     return [
-        auth_res,
-        sec_res,
-        conv_res,
-        gradle_res,
+        *results,
         run_spec_gate(
             worktree_path,
             run_dir=run_dir,
             artifacts=artifacts or {},
             snapshot=snapshot,
-            engine_task_evidences=gradle_res.evidence.get("task_evidences"),
+            engine_task_evidences=results[-1].evidence.get("task_evidences"),
         ),
     ]

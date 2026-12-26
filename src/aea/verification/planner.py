@@ -17,7 +17,7 @@ class PlannedTask:
 
     task: str
     module: str
-    category: str  # "compile" | "unit_test" | "lint" | "static_analysis" | "format"
+    category: str  # compile | unit_test | lint | static_analysis | format | device_test | extra
     required: bool
     rationale: str
     command: list[str]
@@ -76,6 +76,14 @@ def _cap(s: str) -> str:
     return s[0].upper() + s[1:] if s else s
 
 
+def _has_device_tests(module_dir: Path) -> bool:
+    return any(
+        path.suffix in (".kt", ".java")
+        for folder in module_dir.glob("src/androidTest*")
+        for path in folder.rglob("*")
+    )
+
+
 def _select_variants_for_module(
     mod: ModuleInfo,
     requested_variants: list[str] | None,
@@ -104,8 +112,14 @@ def build_verification_plan(
     target_variants: list[str] | None = None,
     exemptions: list[str] | None = None,
     risk_level: str = "standard",
+    preferred_variants: tuple[str, ...] = (),
+    extra_tasks: tuple[str, ...] = (),
+    with_device: bool = False,
 ) -> VerificationPlan:
-    """Build a dynamic, variant- and module-aware verification plan."""
+    """Build a dynamic, variant- and module-aware verification plan.
+
+    `target_variants` must exist in every module; `preferred_variants` are used where they exist.
+    """
     root = project_root.resolve()
     if graph is None:
         graph = discover_module_graph(root)
@@ -176,6 +190,11 @@ def build_verification_plan(
     if missing_or_unsupported and graph.live_query_error:
         missing_or_unsupported.append(graph.live_query_error)
 
+    known_variants = {v for m in graph.modules for v in m.variants}
+    for name in preferred_variants:
+        if name not in known_variants:
+            missing_or_unsupported.append(f"No module has the configured variant '{name}'.")
+
     timeout_base = 900 if risk_level == "complex" else 600
 
     for mod in target_modules:
@@ -191,6 +210,8 @@ def build_verification_plan(
         elif mod.kind in ("android_app", "android_lib", "android_test"):
             # A test module follows the variants of the app it tests, not the requested ones.
             wanted = None if mod.kind == "android_test" else target_variants
+            if wanted is None and mod.kind != "android_test":
+                wanted = [v for v in preferred_variants if v in mod.variants] or None
             selected_vars, missing_vars = _select_variants_for_module(mod, wanted)
             if not selected_vars and not missing_vars and mod.path not in exemption_list:
                 missing_or_unsupported.append(f"Module {mod.path} has no variant to build.")
@@ -231,6 +252,28 @@ def build_verification_plan(
                             expected_reports=[f"{prefix}build/test-results/test{cvar}UnitTest/"],
                         )
                     )
+
+                if with_device and mod.kind != "android_test" and _has_device_tests(root / mod_dir):
+                    name = f"connected{cvar}AndroidTest"
+                    if graph.discovery_mode == "gradle_live" and name not in mod.tasks:
+                        missing_or_unsupported.append(
+                            f"Module {mod.path} has device tests, but not for variant {var}."
+                        )
+                    else:
+                        device_task = _qualify(mod.path, name)
+                        results = f"{prefix}build/outputs/androidTest-results/connected/"
+                        tasks.append(
+                            PlannedTask(
+                                task=device_task,
+                                module=mod.path,
+                                category="device_test",
+                                required=True,
+                                rationale=f"Run device tests for {mod.path} ({var}).",
+                                command=["./gradlew", device_task, "--no-daemon"],
+                                timeout_seconds=1800,
+                                expected_reports=[results],
+                            )
+                        )
 
                 if mod.kind == "android_test" or f"lint{cvar}" not in mod.tasks:
                     continue
@@ -320,6 +363,19 @@ def build_verification_plan(
                 command=["./gradlew", "ktlintCheck", "--no-daemon"],
                 timeout_seconds=300,
                 expected_reports=["build/reports/ktlint/"],
+            )
+        )
+
+    for name in extra_tasks:
+        tasks.append(
+            PlannedTask(
+                task=name,
+                module=":",
+                category="extra",
+                required=True,
+                rationale="Listed as an extra task in .aea/config.toml.",
+                command=["./gradlew", name, "--no-daemon"],
+                timeout_seconds=timeout_base,
             )
         )
 

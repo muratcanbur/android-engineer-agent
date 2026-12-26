@@ -21,6 +21,8 @@ _WEAKENING_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
 ]
 
+# Lists of known problems that lint and detekt ignore.
+_BASELINE_RE = re.compile(r"(?:^|/)(?:lint|detekt)[^/]*baseline[^/]*\.xml$")
 _TEST_ANNOTATION_RE = re.compile(r"@Test\b")
 
 
@@ -77,6 +79,7 @@ def run_conventions_gate(
     prev_old_file: str | None = None
     removed_tests: dict[str, int] = {}
     added_tests: dict[str, int] = {}
+    extended_baselines: set[str] = set()
 
     for raw in effective_diff.split("\n"):
         if raw.startswith("--- a/"):
@@ -92,6 +95,8 @@ def run_conventions_gate(
             continue
         if raw.startswith("+") and not raw.startswith("+++"):
             line = raw[1:]
+            if current_file and _BASELINE_RE.search(current_file):
+                extended_baselines.add(current_file)
             if current_file and _TEST_ANNOTATION_RE.search(line):
                 added_tests[current_file] = added_tests.get(current_file, 0) + 1
             for rule_id, pattern, msg in _WEAKENING_PATTERNS:
@@ -133,6 +138,16 @@ def run_conventions_gate(
             target_f = current_file or prev_old_file
             if target_f and _TEST_ANNOTATION_RE.search(line):
                 removed_tests[target_f] = removed_tests.get(target_f, 0) + 1
+
+    for bfile in sorted(extended_baselines - approvals_set):
+        findings.append(
+            Finding(
+                severity="error",
+                message=f"Entries added to a baseline without approval: {bfile}",
+                file=bfile,
+                rule="conventions.baseline_extended",
+            )
+        )
 
     for dfile in sorted(deleted_files):
         if _is_test_path(dfile) and dfile not in approvals_set:

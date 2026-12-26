@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`aea verify`**: Checks the current changes without a run and builds, tests and lints only the affected modules. Also available as the MCP tool `aea_verify`.
+- **Project settings**: `.aea/config.toml` sets the Gradle folder, preferred variants, extra tasks and a timeout.
+- **Security gate**: Warns about unencrypted traffic in XML and `http://` addresses in build files.
+- **Conventions gate**: Entries added to a lint or detekt baseline need approval.
 - **Plugins**: The skills can be installed as a Claude Code or Codex plugin, without Python.
 - **Installer**: `aea install --skills-only` installs the skills without agents, hooks, rules or policy files.
 - **Skill checks**: Tests reject skills that name unknown tools, commands, skills or files, or that need `aea`.
@@ -19,7 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Gradle gate**: All planned tasks run in one Gradle call instead of one call each.
 - **Gradle gate**: The result is `incomplete` instead of `blocked` when affected modules cannot be identified. It names them and says why the live Gradle query failed. Unaffected modules no longer matter.
 
+### Removed
+- `run_project_scanners` and `run_instrumented_verification`, which nothing used. Their checks are now part of the gates.
+
 ### Fixed
+- **Device tests**: `--with-device` was ignored for projects with a settings file, so the gate could pass without running them. They now run, or the result is `incomplete`. Device tests no longer start just because a device is connected.
+- **Approvals**: A suppression approved for `implement` no longer fails again in `verify`.
+- **Change impact**: Text files inside `src/` and `CMakeLists.txt` no longer count as documentation, and shared Gradle scripts affect every module.
 - **Gradle gate**: A module without tests no longer fails. It is listed under `untested_modules`, unless `src/test` does contain tests that Gradle did not run.
 - **Gradle gate**: Repeating a check no longer fails with stale reports when Gradle confirms that they are up to date.
 - **Module discovery**: The live query works when the project uses Gradle's configuration cache or on-demand configuration, and reads the variants that really exist.

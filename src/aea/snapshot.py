@@ -281,10 +281,55 @@ def capture_snapshot(
     )
 
 
+def repository_root(path: Path) -> Path:
+    top = _git(["rev-parse", "--show-toplevel"], cwd=path)
+    return Path(os.fsdecode(top).rstrip("\n"))
+
+
+def resolve_base(repo: Path, ref: str | None = None) -> tuple[str, str, bool]:
+    """Return (name, commit, is_fallback) to compare the current work with.
+
+    This is where the branch left `ref` or the default branch, so that committed work counts too.
+    Without a default branch it falls back to HEAD.
+    """
+
+    def commit_of(name: str) -> str | None:
+        try:
+            raw = _git(
+                ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}"],
+                cwd=repo,
+            )
+        except SnapshotError:
+            return None
+        return raw.decode().strip()
+
+    remote_default = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    names = [ref] if ref else [remote_default, "origin/main", "origin/master", "main", "master"]
+    for name in filter(None, names):
+        commit = commit_of(name)
+        if commit is None:
+            continue
+        try:
+            merge_base = _git(["merge-base", commit, "HEAD"], cwd=repo).decode().strip()
+        except SnapshotError as exc:
+            raise SnapshotError(
+                f"No common commit with '{name}'. In a shallow clone, fetch more history."
+            ) from exc
+        return name, merge_base, False
+    if ref:
+        raise SnapshotError(f"Unknown base '{ref}'.")
+    return "HEAD", resolve_git_identity(repo)[0], True
+
+
 def capture_uncommitted(worktree_path: Path) -> ChangeSnapshot:
     """Snapshot everything not yet committed in the repository (for gates run outside a run)."""
-    top = _git(["rev-parse", "--show-toplevel"], cwd=worktree_path)
-    root = Path(os.fsdecode(top).rstrip("\n"))
+    root = repository_root(worktree_path)
     base_sha, repo_identity = resolve_git_identity(root)
     return capture_snapshot(root, base_sha, repo_identity)
 

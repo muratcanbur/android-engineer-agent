@@ -20,8 +20,8 @@ what changes and why.
 - Static analysis as the project defines it: `detekt`, `ktlintCheck`, `spotlessCheck`, `lint<Variant>`.
 - Prefer the narrowest task that answers your question. `assemble`/`build` of everything is rarely it.
 - To verify a change, run compile, unit test and lint tasks for the changed modules and those that
-  depend on them in one call, with `--continue`. If `aea` is installed, `aea gate gradle` picks the
-  tasks and checks the reports.
+  depend on them in one call, with `--continue`. If `aea` is installed, `aea verify` does this
+  for your current changes, and also looks for secrets, protected files and weakened checks.
 - Diagnose with `./gradlew <task> --stacktrace` or `--info`; read the output and the reports in
   `build/test-results/` and `build/reports/`.
 - Do not use `clean`, `--no-daemon`, `--refresh-dependencies` or `--rerun-tasks` as a reflex.

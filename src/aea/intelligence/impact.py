@@ -66,12 +66,12 @@ class ImpactReport:
 def _classify_path(rel_path: str) -> str:
     norm = normalize_rel_path(rel_path)
     p = Path(norm)
-    if norm in _ROOT_BUILD_FILES or norm.startswith(
-        ("build-logic/", "buildSrc/", "gradle/wrapper/")
-    ):
+    if norm in _ROOT_BUILD_FILES or norm.startswith(("build-logic/", "buildSrc/", "gradle/")):
         return "build_logic"
     if p.name in ("build.gradle", "build.gradle.kts"):
         return "build"
+    if p.name.endswith((".gradle", ".gradle.kts", ".versions.toml")):
+        return "build_logic"  # a shared script or catalog; any module may use it
     if p.name == "AndroidManifest.xml":
         return "manifest"
     if (
@@ -84,9 +84,15 @@ def _classify_path(rel_path: str) -> str:
         return "resource"
     if p.suffix in (".kt", ".java"):
         return "source"
-    if p.suffix in _DOC_EXTENSIONS:
+    if p.suffix in _DOC_EXTENSIONS and "src" not in p.parts and p.name != "CMakeLists.txt":
         return "docs"
     return "unknown"
+
+
+def is_docs_only(snapshot: ChangeSnapshot) -> bool:
+    """Return True if nothing that Gradle builds has changed."""
+    paths = {*snapshot.changed_files, *(old for old, _ in snapshot.renamed_files)}
+    return bool(paths) and all(_classify_path(path) == "docs" for path in paths)
 
 
 def _find_owner_module(rel_path: str, modules: list[ModuleInfo]) -> str | None:
@@ -168,7 +174,8 @@ def analyze_change_impact(
             )
             return
 
-        if owner is None:
+        in_root_only = owner == ":" and len(graph.modules) > 1 and not path.startswith("src/")
+        if owner is None or in_root_only:
             escalate_full = True
             reason = f"Unmapped or root-level change ({path}) could not be scoped to a module."
             escalation_reasons.append(reason)

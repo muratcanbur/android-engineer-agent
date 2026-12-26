@@ -17,7 +17,8 @@ from aea.intelligence import (
     find_symbols,
 )
 from aea.models import Stage, TaskSize
-from aea.verification.evidence import redact_secrets
+from aea.verification.evidence import redact_secrets, redact_structure
+from aea.verify import verify_changes
 from aea.workflow import (
     build_review_packet,
     deliver_run,
@@ -73,6 +74,17 @@ TOOLS: list[dict[str, Any]] = [
                 "with_device": {"type": "boolean"},
             },
             "required": ["run_id", "stage"],
+        },
+    },
+    {
+        "name": "aea_verify",
+        "description": "Check the current changes: safety, conventions and the affected modules.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "base": {"type": "string", "description": "Branch or commit to compare with."},
+                "with_device": {"type": "boolean"},
+            },
         },
     },
     {
@@ -203,6 +215,13 @@ def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[s
             "state": state.to_dict(),
             "gates": [r.to_dict() for r in results],
         }
+    if name == "aea_verify":
+        result = verify_changes(
+            repo_path,
+            base=args.get("base"),
+            with_device=bool(args.get("with_device", False)),
+        )
+        return redact_structure(result.to_dict())
     if name == "aea_gate_run":
         results = run_all_gates(repo_path, with_device=bool(args.get("with_device", False)))
         all_passed = all(r.passed for r in results)

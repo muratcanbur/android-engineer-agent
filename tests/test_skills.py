@@ -83,7 +83,7 @@ def test_documents_name_only_things_that_exist(path: Path) -> None:
         "Check with `authority_check`.",
         "Call `project_modules`.",
         "Use `android-magic`.",
-        "Run `aea verify`.",
+        "Run `aea ship`.",
         "```bash\npython3 -m aea submit <run_id> --stage ship\n```",
         "`aea gate lint`",
     ],

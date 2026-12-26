@@ -56,6 +56,16 @@ module, dependency, permission or table, or two plausible designs, needs a plan 
 
 ## With the `aea` command line tool
 
-If `aea` is installed (`python3 -m aea --help` works) and the user wants an isolated, recorded run
+If `aea` is installed (`python3 -m aea --help` works), use `python3 -m aea verify` for step 5. It checks
+the current changes and the modules they affect. Only "passed" is a pass:
+
+- "failed": fix the cause and run it again.
+- "approval required": tell the user which files and why. Only they can approve, by
+  running it with `--approve <path>` in their own terminal.
+- "incomplete": report what could not be checked, and check it another way if you can.
+
+Add `--with-device` to run device tests as well.
+
+If `aea` is installed and the user wants an isolated, recorded run
 with enforced checks, follow [references/aea-runs.md](references/aea-runs.md). Everything above also
 works without it.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import time
@@ -319,12 +320,20 @@ def _as_text(raw: str | bytes | None) -> str:
     return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw or ""
 
 
-def _run_gradle(root: Path, command: list[str], timeout_seconds: int) -> _GradleRun:
+def _run_gradle(
+    root: Path, command: list[str], timeout_seconds: int, env: dict[str, str] | None = None
+) -> _GradleRun:
     cmd = [str(root / "gradlew") if command[0] == "./gradlew" else command[0], *command[1:]]
     start = time.time()
     try:
         res = subprocess.run(
-            cmd, cwd=root, capture_output=True, text=True, timeout=timeout_seconds, check=False
+            cmd,
+            cwd=root,
+            env={**os.environ, **(env or {})},
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
         )
         code, timed_out, output = res.returncode, False, res.stdout + "\n" + res.stderr
     except subprocess.TimeoutExpired as exc:
@@ -371,7 +380,7 @@ def _collect_evidence(
             writer = f"{module}:{name.replace('lint', 'lintReport', 1)}" if module else name
         reused = outcome_of(writer, outcomes) in REUSED
         min_mtime = None if reused else run.started - 0.05
-        if planned.category == "unit_test":
+        if planned.category in ("unit_test", "device_test"):
             junit = parse_junit_reports(root, planned.expected_reports, min_mtime=min_mtime)
         elif planned.category == "lint":
             lint = parse_lint_reports(root, planned.expected_reports, min_mtime=min_mtime)
@@ -384,7 +393,8 @@ def _collect_evidence(
     # a module for which Gradle finds no tests and which has none in src/test either.
     if status == "passed" and junit and junit.status != "executed_passed":
         module_dir = root / planned.expected_reports[0].partition("build/")[0]
-        if outcome == NO_SOURCE and not _has_test_sources(module_dir):
+        no_source = planned.category == "unit_test" and outcome == NO_SOURCE
+        if no_source and not _has_test_sources(module_dir):
             status = "no_tests"
             junit = JUnitSummary(status="no_tests")
             digests = {}
@@ -435,6 +445,8 @@ def execute_planned_tasks(
     project_root: Path,
     planned: list[PlannedTask],
     candidate_hash: str,
+    timeout_seconds: int | None = None,
+    env: dict[str, str] | None = None,
 ) -> list[TaskExecutionEvidence]:
     """Execute all tasks in one Gradle call and return their evidence in the same order.
 
@@ -449,7 +461,8 @@ def execute_planned_tasks(
         names = list(dict.fromkeys(pt.task for _, pt in group))
         command = ["./gradlew", *names, "--continue", *PLAIN_OUTPUT_FLAGS, "--no-daemon"]
         timeouts = [pt.timeout_seconds for _, pt in group]
-        run = _run_gradle(root, command, max(max(timeouts), min(sum(timeouts), 3600)))
+        limit = timeout_seconds or max(max(timeouts), min(sum(timeouts), 3600))
+        run = _run_gradle(root, command, limit, env)
         outcomes = parse_task_outcomes(run.output)
         for i, pt in group:
             evidence[i] = _collect_evidence(

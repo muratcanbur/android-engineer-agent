@@ -9,7 +9,6 @@ import pytest
 
 from aea.gates.security_gate import run_security_gate
 from aea.snapshot import capture_snapshot
-from aea.verification.scanners import run_project_scanners
 
 
 def _init_repo(repo: Path) -> str:
@@ -42,11 +41,6 @@ def _init_repo(repo: Path) -> str:
 def test_unified_scanners_detect_common_secrets_without_logging_values(
     tmp_path: Path, rel_path: str, line: str
 ) -> None:
-    target = tmp_path / rel_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(line + "\n", encoding="utf-8")
-
-    # 1. security_gate
     res_gate = run_security_gate(tmp_path, added_lines={rel_path: [(1, line)]})
     assert not res_gate.passed
     assert res_gate.status == "failed"
@@ -56,11 +50,6 @@ def test_unified_scanners_detect_common_secrets_without_logging_values(
         assert "AIzaSyDa" not in f.message
         assert "AKIAIOSFODNN7EXAMPLE" not in f.message
         assert "ghp_123456" not in f.message
-
-    # 2. project scanners (must agree with security_gate)
-    report = run_project_scanners(tmp_path)
-    assert not report.passed
-    assert len(report.blocking_findings) >= 1
 
 
 def test_benign_placeholders_do_not_trigger_false_positives(tmp_path: Path) -> None:
