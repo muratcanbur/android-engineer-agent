@@ -132,6 +132,7 @@ def _parse_module_kind(build_text: str) -> str:
     if (
         "org.jetbrains.kotlin.jvm" in lower
         or "kotlin-jvm" in lower
+        or "kotlin.jvm" in lower
         or 'id("java-library")' in lower
         or "apply plugin: 'java'" in lower
     ):
