@@ -9,6 +9,7 @@ from pathlib import Path
 from aea.models import Finding, GateResult
 from aea.paths import is_internal_aea_path
 from aea.snapshot import ChangeSnapshot, _parse_added_lines
+from aea.verification.scanners import scan_line_for_secrets
 
 _BINARY_ASSET_EXTS = {
     ".png",
@@ -30,14 +31,6 @@ _BINARY_ASSET_EXTS = {
 }
 
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
-    (
-        "security.hardcoded_secret",
-        re.compile(
-            r"""(?:api[_-]?key|secret|password|token|bearer)\s*=\s*["'][A-Za-z0-9_\-\.]{12,}["']""",
-            re.IGNORECASE,
-        ),
-        "Potential hardcoded secret or credential in added code.",
-    ),
     (
         "security.exported_without_permission",
         re.compile(r'android:exported\s*=\s*["\']true["\']'),
@@ -197,13 +190,22 @@ def run_security_gate(
         if rel_file.endswith(("Test.kt", "Tests.kt", "Test.java")):
             continue
         for line_no, text in lines:
+            for rule_id, msg in scan_line_for_secrets(text):
+                findings.append(
+                    Finding(
+                        severity="error",
+                        message=msg,
+                        file=rel_file,
+                        line=line_no,
+                        rule=rule_id,
+                    )
+                )
             for rule_id, pattern, msg in _RULES:
                 if pattern.search(text):
                     # Allow exported="true" if permission is declared on the same line
                     if rule_id == "security.exported_without_permission" and "permission" in text:
                         continue
                     severity = "error" if rule_id in (
-                        "security.hardcoded_secret",
                         "security.world_readable_mode",
                         "security.sensitive_logging",
                     ) else "warning"
@@ -216,6 +218,44 @@ def run_security_gate(
                             rule=rule_id,
                         )
                     )
+
+    if snapshot is not None and snapshot.base_sha:
+        hist_res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                "diff.mnemonicPrefix=false",
+                "log",
+                "-p",
+                "--no-color",
+                "--no-ext-diff",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "-U0",
+                f"{snapshot.base_sha}..HEAD",
+            ],
+            cwd=worktree_path,
+            capture_output=True,
+            check=False,
+        )
+        if hist_res.returncode == 0 and hist_res.stdout:
+            hist_lines = _parse_added_lines(hist_res.stdout.decode("utf-8", errors="replace"))
+            for rel_file, lines in hist_lines.items():
+                if rel_file.endswith(("Test.kt", "Tests.kt", "Test.java")):
+                    continue
+                for line_no, text in lines:
+                    for rule_id, msg in scan_line_for_secrets(text):
+                        findings.append(
+                            Finding(
+                                severity="error",
+                                message=f"{msg} (in newly delivered branch history)",
+                                file=rel_file,
+                                line=line_no,
+                                rule=rule_id,
+                            )
+                        )
 
     errors = [f for f in findings if f.severity == "error"]
     if errors:
