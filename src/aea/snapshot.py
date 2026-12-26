@@ -31,9 +31,13 @@ class ChangeSnapshot:
     candidate_hash: str = ""
 
 
+# Repository config must not be able to change how diffs are printed.
+_SAFE_CONFIG = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false")
+
+
 def _git(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> bytes:
     res = subprocess.run(
-        ["git", *args],
+        ["git", *_SAFE_CONFIG, *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -53,59 +57,118 @@ def resolve_git_identity(repo_path: Path) -> tuple[str, str]:
     return base_sha, repo_identity
 
 
-def _parse_added_lines(diff_text: str) -> dict[str, list[tuple[int, str]]]:
-    result: dict[str, list[tuple[int, str]]] = {}
-    current_file: str | None = None
-    line_no = 0
-    old_rem = 0
-    new_rem = 0
-    in_hunk = False
-    for raw in diff_text.splitlines():
-        if in_hunk and current_file is not None:
-            if raw.startswith("+"):
-                result[current_file].append((line_no, raw[1:]))
-                line_no += 1
-                new_rem = max(0, new_rem - 1)
-            elif raw.startswith("-"):
-                old_rem = max(0, old_rem - 1)
-            elif raw.startswith(" "):
-                line_no += 1
-                old_rem = max(0, old_rem - 1)
-                new_rem = max(0, new_rem - 1)
-            elif raw.startswith("\\"):
-                pass
-            else:
-                in_hunk = False
-            if old_rem == 0 and new_rem == 0:
-                in_hunk = False
-            if in_hunk or raw.startswith(("+", "-", " ", "\\")):
-                continue
+_HUNK_RE = re.compile(rb"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
-        if raw.startswith("+++ b/"):
-            current_file = raw[6:]
-            result.setdefault(current_file, [])
-            in_hunk = False
-        elif raw.startswith("+++ ") and raw[4:].startswith('"b/'):
-            current_file = raw[7:-1]
-            result.setdefault(current_file, [])
-            in_hunk = False
-        elif raw.startswith("@@ "):
-            m = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
-            if m:
-                old_rem = int(m.group(2)) if m.group(2) is not None else 1
-                line_no = int(m.group(3))
-                new_rem = int(m.group(4)) if m.group(4) is not None else 1
-                in_hunk = old_rem > 0 or new_rem > 0
-            else:
-                m2 = re.search(r"\+(\d+)", raw)
-                line_no = int(m2.group(1)) if m2 else 0
-                old_rem = 0
-                new_rem = 0
-                in_hunk = True
-        elif raw.startswith("+") and not raw.startswith("+++") and current_file:
-            result[current_file].append((line_no, raw[1:]))
-            line_no += 1
-    return result
+
+def _split_z(raw: bytes) -> list[str]:
+    return [os.fsdecode(item) for item in raw.split(b"\x00") if item]
+
+
+def _parse_patch(patch: bytes, sections: list[str]) -> tuple[str, dict[str, list[tuple[int, str]]]]:
+    """Return (readable diff, added lines by file) for a `diff-tree -p` patch.
+
+    `sections` names the file of each `diff --git` section in order. Hunk sizes are counted, so
+    file content can never be mistaken for a diff header.
+    """
+    added: dict[str, list[tuple[int, str]]] = {}
+    chunks: list[list[bytes]] = []
+    old_left = new_left = line_no = 0
+    for raw in patch.split(b"\n"):
+        if old_left or new_left:
+            chunks[-1].append(raw)
+            if raw.startswith(b"+"):
+                text = raw[1:].decode("utf-8", errors="replace")
+                added[sections[len(chunks) - 1]].append((line_no, text))
+                line_no += 1
+                new_left -= 1
+            elif raw.startswith(b"-"):
+                old_left -= 1
+            elif not raw.startswith(b"\\"):
+                raise SnapshotError("Unexpected line in git patch output.")
+            continue
+        if raw.startswith(b"diff --git "):
+            if len(chunks) >= len(sections):
+                raise SnapshotError("Git patch output lists more files than expected.")
+            added.setdefault(sections[len(chunks)], [])
+            chunks.append([])
+        elif match := _HUNK_RE.match(raw):
+            old_left = int(match.group(1) or 1)
+            line_no = int(match.group(2))
+            new_left = int(match.group(3) or 1)
+        if chunks:
+            chunks[-1].append(raw)
+    if old_left or new_left or len(chunks) != len(sections):
+        raise SnapshotError("Git patch output is incomplete.")
+
+    readable: list[str] = []
+    for chunk in chunks:
+        if any(b"\x00" in line for line in chunk):
+            header = [ln for ln in chunk[:8] if b"\x00" not in ln and not ln.startswith(b"@@")]
+            chunk = [*header, b"Binary content changed (not shown)."]
+        readable.extend(line.decode("utf-8", errors="replace") for line in chunk)
+    return "\n".join(readable).strip("\n"), added
+
+
+@dataclass(frozen=True)
+class TreeDiff:
+    changed: tuple[str, ...]
+    deleted: tuple[str, ...]
+    renamed: tuple[tuple[str, str], ...]
+    diff_text: str
+    added_lines: dict[str, tuple[tuple[int, str], ...]]
+
+
+def diff_trees(root: Path, old: str, new: str, env: dict[str, str] | None = None) -> TreeDiff:
+    """Diff two commits/trees, ignoring repository diff config and .gitattributes."""
+    common = ["diff-tree", "-r", "-M", "-O/dev/null", "--ignore-submodules=none"]
+    raw = _split_z(_git([*common, "--raw", "-z", old, new], cwd=root, env=env))
+
+    changed: set[str] = set()
+    deleted: set[str] = set()
+    renamed: set[tuple[str, str]] = set()
+    sections: list[str] = []
+    i = 0
+    while i < len(raw):
+        status = raw[i].rsplit(" ", 1)[-1]
+        path = raw[i + 1]
+        i += 2
+        if status.startswith("R"):
+            renamed.add((path, raw[i]))
+            path = raw[i]
+            i += 1
+        changed.add(path)
+        if status == "D":
+            deleted.add(path)
+        # A type change (e.g. file -> symlink) is printed as a deletion plus a creation.
+        sections.extend([path, path] if status == "T" else [path])
+
+    patch = _git(
+        [
+            *common,
+            "-p",
+            "-U0",
+            "--inter-hunk-context=0",
+            "--text",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            old,
+            new,
+        ],
+        cwd=root,
+        env=env,
+    )
+    diff_text, added = _parse_patch(patch, sections)
+    return TreeDiff(
+        changed=tuple(sorted(changed)),
+        deleted=tuple(sorted(deleted)),
+        renamed=tuple(sorted(renamed)),
+        diff_text=diff_text,
+        added_lines={k: tuple(v) for k, v in added.items() if k not in deleted},
+    )
 
 
 def _is_internal_aea_path(rel_path: str) -> bool:
@@ -130,7 +193,20 @@ def _build_canonical_tree(worktree_path: Path) -> str:
         )
         if head_check.returncode == 0:
             _git(["read-tree", "HEAD"], cwd=worktree_path, env=env)
-        _git(["add", "-A", "--", ".", ":(exclude).aea"], cwd=worktree_path, env=env)
+        # git refuses to exclude .aea in a pathspec when .gitignore already ignores it.
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "--no-index", ".aea"],
+            cwd=worktree_path,
+            capture_output=True,
+            check=False,
+        )
+        if ignored.returncode == 0:
+            _git(["add", "-A", "--", "."], cwd=worktree_path, env=env)
+            if head_check.returncode == 0:
+                # Undo edits to .aea files that are tracked despite being ignored.
+                _git(["reset", "-q", "HEAD", "--", ".aea"], cwd=worktree_path, env=env)
+        else:
+            _git(["add", "-A", "--", ".", ":(exclude).aea"], cwd=worktree_path, env=env)
         return _git(["write-tree"], cwd=worktree_path, env=env).decode().strip()
 
 
@@ -165,38 +241,14 @@ def capture_snapshot(
     # 1. Construct canonical tree from working tree using a temporary index
     tree_sha = _build_canonical_tree(worktree_path)
 
-    # 2. Diff base_sha against canonical tree (independent of real .git/index)
-    raw_status = _git(
-        ["diff-tree", "-r", "-z", "--name-status", "-M", base_sha, tree_sha],
-        cwd=worktree_path,
-    )
-    tokens = [t.decode("utf-8", errors="surrogateescape") for t in raw_status.split(b"\x00") if t]
-
-    changed: list[str] = []
-    deleted: list[str] = []
-    renamed: list[tuple[str, str]] = []
-
-    i = 0
-    while i < len(tokens):
-        status = tokens[i]
-        i += 1
-        if status.startswith(("R", "C")) and i + 1 < len(tokens):
-            old_p = tokens[i]
-            new_p = tokens[i + 1]
-            i += 2
-            if not _is_internal_aea_path(old_p) and not _is_internal_aea_path(new_p):
-                renamed.append((old_p, new_p))
-                changed.append(new_p)
-        elif i < len(tokens):
-            path = tokens[i]
-            i += 1
-            if _is_internal_aea_path(path):
-                continue
-            if status == "D":
-                deleted.append(path)
-                changed.append(path)
-            else:
-                changed.append(path)
+    # 2. Diff base_sha against canonical tree (independent of the real index, diff config and
+    #    .gitattributes)
+    diff = diff_trees(worktree_path, base_sha, tree_sha)
+    #    The tree holds .aea files only if they are committed, and those would be delivered, so
+    #    changes to them are reported like any other.
+    renamed = list(diff.renamed)
+    changed = list(diff.changed)
+    deleted = list(diff.deleted)
 
     # 3. Untracked files (including dotfiles, excluding .aea/ internal state)
     raw_untracked = _git(
@@ -214,28 +266,6 @@ def capture_snapshot(
         if p not in changed:
             changed.append(p)
 
-    # 4. Unified diff between base_sha and canonical tree (controlled formatting)
-    diff_bytes = _git(
-        [
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "-U0",
-            base_sha,
-            tree_sha,
-        ],
-        cwd=worktree_path,
-    )
-    diff_text = diff_bytes.decode("utf-8", errors="replace")
-    added_map = _parse_added_lines(diff_text)
-
-    frozen_added = {k: tuple(v) for k, v in added_map.items()}
     return ChangeSnapshot(
         base_sha=base_sha,
         repo_identity=repo_identity,
@@ -244,8 +274,26 @@ def capture_snapshot(
         deleted_files=tuple(sorted(set(deleted))),
         renamed_files=tuple(sorted(set(renamed))),
         untracked_files=tuple(sorted(set(untracked))),
-        diff_text=diff_text,
-        added_lines=frozen_added,
+        diff_text=diff.diff_text,
+        added_lines=diff.added_lines,
         tree_sha=tree_sha,
         candidate_hash=tree_sha,
     )
+
+
+def capture_uncommitted(worktree_path: Path) -> ChangeSnapshot:
+    """Snapshot everything not yet committed in the repository (for gates run outside a run)."""
+    top = _git(["rev-parse", "--show-toplevel"], cwd=worktree_path)
+    root = Path(os.fsdecode(top).rstrip("\n"))
+    base_sha, repo_identity = resolve_git_identity(root)
+    return capture_snapshot(root, base_sha, repo_identity)
+
+
+def diff_branch_history(worktree_path: Path, base_sha: str) -> list[tuple[str, TreeDiff]]:
+    """Diff every commit since base_sha against it, as (commit, diff).
+
+    A file that was committed and later removed is gone from the candidate but would still be
+    delivered as part of the branch.
+    """
+    commits = _git(["rev-list", f"{base_sha}..HEAD"], cwd=worktree_path).decode().split()
+    return [(sha, diff_trees(worktree_path, base_sha, sha)) for sha in commits]

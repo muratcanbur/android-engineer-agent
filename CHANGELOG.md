@@ -5,6 +5,16 @@ All notable changes to `android-engineer-agent` (`aea`) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Branch history**: Forbidden files (such as keystores) and secrets committed and later removed on the run branch now block the run; previously a removed keystore was still delivered in the history.
+- **Policy files**: A `.aea/` file committed on the run branch is now reported and checked instead of being delivered unseen.
+- **Snapshots**: Capturing changes no longer fails when `.aea` is listed in `.gitignore`. `.gitattributes`, git config, and unusual line separators can no longer hide content from the reviewer or the security scan.
+- **Standalone gates**: `aea gate` uses the same snapshot as runs, sees files hidden with git index flags, and reports `unavailable` when it cannot read the git state.
+- **Claude Code hook**: Allowed edits are left to Claude Code's own permission prompt instead of being approved, and a project file named `aea.py` can no longer replace the hook. Re-run `aea install` to update an installed hook.
+- **Installer**: `--on-conflict overwrite` backs up user files to `.aea/backups/` and uninstall restores them; uninstall also removes AEA's hook from merged Claude settings and never touches files outside the project.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

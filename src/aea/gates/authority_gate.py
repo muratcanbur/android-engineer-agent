@@ -6,15 +6,19 @@ import fnmatch
 import hashlib
 import json
 import posixpath
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from aea.models import AuthorityDecision, Finding, GateResult
+from aea.models import AuthorityDecision, Finding, GateResult, changes_unavailable
 from aea.paths import normalize_rel_path
-from aea.snapshot import ChangeSnapshot
+from aea.snapshot import (
+    ChangeSnapshot,
+    SnapshotError,
+    capture_uncommitted,
+    diff_branch_history,
+)
 
 
 class AuthorityPolicyError(ValueError):
@@ -210,28 +214,6 @@ def classify_path(rel_path: str, policy: dict[str, list[str]]) -> AuthorityDecis
     return AuthorityDecision.APPROVAL_REQUIRED
 
 
-def _changed_files(worktree_path: Path) -> list[str]:
-    res = subprocess.run(
-        ["git", "status", "--porcelain", "-uall"],
-        cwd=worktree_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return []
-    files: list[str] = []
-    for line in res.stdout.splitlines():
-        if len(line) > 3:
-            path_part = line[3:].strip()
-            if " -> " in path_part:
-                old_p, new_p = path_part.split(" -> ", 1)
-                files.extend([old_p.strip(), new_p.strip()])
-            else:
-                files.append(path_part)
-    return files
-
-
 def run_authority_gate(
     worktree_path: Path,
     approvals: list[str] | None = None,
@@ -240,15 +222,20 @@ def run_authority_gate(
     trusted_repo_path: Path | None = None,
 ) -> GateResult:
     """Audit changed files against default-deny authority boundaries."""
+    if changed_files is None and snapshot is None:
+        try:
+            snapshot = capture_uncommitted(worktree_path)
+        except SnapshotError as exc:
+            return changes_unavailable("authority", exc)
+
     if changed_files is not None:
         files = list(changed_files)
-    elif snapshot is not None:
+    else:
+        assert snapshot is not None
         all_paths = list(snapshot.changed_files)
         for old_p, new_p in snapshot.renamed_files:
             all_paths.extend([old_p, new_p])
         files = sorted(set(all_paths))
-    else:
-        files = _changed_files(worktree_path)
 
     try:
         policy = load_authority_policy(
@@ -296,6 +283,25 @@ def run_authority_gate(
                     rule="authority.approval_required",
                 )
             )
+
+    if snapshot is not None and snapshot.base_sha and changed_files is None:
+        try:
+            history = diff_branch_history(Path(snapshot.worktree_path), snapshot.base_sha)
+        except SnapshotError as exc:
+            return changes_unavailable("authority", exc)
+        for commit, diff in history:
+            for f in sorted({*diff.changed, *(old for old, _ in diff.renamed)}):
+                if f in forbidden_hits or classify_path(f, policy) != AuthorityDecision.FORBIDDEN:
+                    continue
+                forbidden_hits.append(f)
+                findings.append(
+                    Finding(
+                        severity="error",
+                        message=f"Forbidden path in branch history (commit {commit[:12]}): {f}",
+                        file=f,
+                        rule="authority.forbidden_history",
+                    )
+                )
 
     if forbidden_hits:
         return GateResult(

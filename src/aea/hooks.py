@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,26 @@ from aea.gates.authority_gate import (
 )
 from aea.models import AuthorityDecision
 from aea.paths import is_within_root, normalize_rel_path
+
+_AEA_COMMAND_RE = re.compile(r"-m aea (?:hook|gate authority)\b")
+
+
+def strip_aea_hooks(entries: list[Any]) -> list[Any]:
+    """Return PreToolUse entries without the commands AEA installed (current or older)."""
+    kept: list[Any] = []
+    for entry in entries:
+        commands = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(commands, list):
+            kept.append(entry)
+            continue
+        others = [
+            c
+            for c in commands
+            if not (isinstance(c, dict) and _AEA_COMMAND_RE.search(str(c.get("command", ""))))
+        ]
+        if others or not commands:
+            kept.append({**entry, "hooks": others})
+    return kept
 
 
 def _hook_output(decision: str, reason: str) -> dict[str, Any]:
@@ -30,6 +51,8 @@ def evaluate_pre_tool_use_hook(
     repo_hint: Path | None = None,
 ) -> tuple[int, dict[str, Any], str]:
     """Evaluate a Claude Code PreToolUse hook payload against trusted authority policy.
+
+    An allowed path yields an empty object, which leaves the decision to Claude Code.
 
     Fails closed (exit code 2, permissionDecision='deny') on malformed input,
     invalid authority policy, outside-repository targets, forbidden paths, or
@@ -96,5 +119,5 @@ def evaluate_pre_tool_use_hook(
         )
         return 2, _hook_output("deny", reason), reason
 
-    reason = f"Allowed path under authority policy: {rel_path}"
-    return 0, _hook_output("allow", reason), ""
+    # No decision: answering "allow" would skip Claude Code's own permission prompt.
+    return 0, {}, ""

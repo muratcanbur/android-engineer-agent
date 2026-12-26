@@ -110,6 +110,7 @@ def test_unscannable_file_fails_closed(tmp_path: Path) -> None:
         try:
             res_perm = run_security_gate(tmp_path)
             assert not res_perm.passed
-            assert res_perm.status == "failed"
+            assert res_perm.status == "unavailable"
+            assert "src/Unreadable.kt" in res_perm.summary
         finally:
             unreadable.chmod(0o644)

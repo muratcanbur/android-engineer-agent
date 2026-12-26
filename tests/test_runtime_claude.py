@@ -89,7 +89,7 @@ def test_claude_hook_uses_installed_interpreter_and_enforces_pre_tool_use(
     assert proc_bad.returncode != 0
     assert json.loads(proc_bad.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    # 4. Allowed Kotlin source path MUST be permitted
+    # 4. Allowed Kotlin source path passes, without skipping Claude Code's own prompt
     allowed_payload = json.dumps(
         {
             "hook_event_name": "PreToolUse",
@@ -106,7 +106,24 @@ def test_claude_hook_uses_installed_interpreter_and_enforces_pre_tool_use(
         cwd=tmp_path,
     )
     assert proc_ok.returncode == 0
-    assert json.loads(proc_ok.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert json.loads(proc_ok.stdout) == {}
+
+
+def test_project_file_named_aea_cannot_replace_the_hook(tmp_path: Path) -> None:
+    export_claude_code(_suite_dir(), tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    (tmp_path / "aea.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    payload = {"tool_input": {"file_path": str(tmp_path / "release.jks")}, "cwd": str(tmp_path)}
+    proc = subprocess.run(
+        shlex.split(command),
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 2, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_gate_authority_check_only_does_not_exit_zero_on_forbidden_file(tmp_path: Path) -> None:

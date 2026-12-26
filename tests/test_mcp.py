@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from aea.mcp_server import handle_request
@@ -20,6 +21,11 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
 
 
 def test_mcp_gate_run(tmp_path: Path) -> None:
+    identity = ["-c", "user.name=AEA Test", "-c", "user.email=aea@example.com"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", *identity, "commit", "-q", "--allow-empty", "-m", "init"], cwd=tmp_path, check=True
+    )
     resp = handle_request(
         {
             "jsonrpc": "2.0",

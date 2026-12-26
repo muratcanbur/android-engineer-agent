@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from aea.models import Finding, GateResult
-from aea.paths import is_internal_aea_path
-from aea.snapshot import ChangeSnapshot, _parse_added_lines
+from aea.models import Finding, GateResult, changes_unavailable
+from aea.snapshot import (
+    ChangeSnapshot,
+    SnapshotError,
+    capture_uncommitted,
+    diff_branch_history,
+)
 from aea.verification.scanners import scan_line_for_secrets
 
 _BINARY_ASSET_EXTS = {
@@ -57,74 +60,11 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
-def _added_lines_by_file(worktree_path: Path) -> tuple[dict[str, list[tuple[int, str]]], list[str]]:
-    res = subprocess.run(
-        [
-            "git",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "-U0",
-            "HEAD",
-        ],
-        cwd=worktree_path,
-        capture_output=True,
-        check=False,
+def _is_exempt(rel_file: str) -> bool:
+    return (
+        rel_file.endswith(("Test.kt", "Tests.kt", "Test.java"))
+        or Path(rel_file).suffix.lower() in _BINARY_ASSET_EXTS
     )
-    if res.returncode != 0:
-        return {}, []
-    diff_text = res.stdout.decode("utf-8", errors="replace")
-    by_file = _parse_added_lines(diff_text)
-
-    expected: list[str] = []
-    status_res = subprocess.run(
-        ["git", "diff", "-z", "--name-status", "HEAD"],
-        cwd=worktree_path,
-        capture_output=True,
-        check=False,
-    )
-    if status_res.returncode == 0:
-        tokens = [
-            t.decode("utf-8", errors="surrogateescape")
-            for t in status_res.stdout.split(b"\x00")
-            if t
-        ]
-        i = 0
-        while i < len(tokens):
-            st = tokens[i]
-            i += 1
-            if st.startswith(("R", "C")) and i + 1 < len(tokens):
-                new_p = tokens[i + 1]
-                i += 2
-                if not is_internal_aea_path(new_p):
-                    expected.append(new_p)
-            elif i < len(tokens):
-                p = tokens[i]
-                i += 1
-                if st != "D" and not is_internal_aea_path(p):
-                    expected.append(p)
-
-    untracked_res = subprocess.run(
-        ["git", "ls-files", "-z", "--others", "--exclude-standard"],
-        cwd=worktree_path,
-        capture_output=True,
-        check=False,
-    )
-    if untracked_res.returncode == 0:
-        for item in untracked_res.stdout.split(b"\x00"):
-            if not item:
-                continue
-            p = item.decode("utf-8", errors="surrogateescape")
-            if not is_internal_aea_path(p) and p not in expected:
-                expected.append(p)
-
-    return by_file, sorted(set(expected))
 
 
 def _read_scannable_lines(
@@ -137,8 +77,6 @@ def _read_scannable_lines(
         return None, None
     if not full.exists() or not full.is_file():
         return None, None
-    if full.suffix.lower() in _BINARY_ASSET_EXTS:
-        return None, None
     try:
         raw = full.read_bytes()
     except OSError as exc:
@@ -149,7 +87,7 @@ def _read_scannable_lines(
         text = raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:
         return None, f"Non-UTF-8 content in '{rel_file}': {exc}"
-    return [(idx + 1, ln) for idx, ln in enumerate(text.splitlines())], None
+    return [(idx + 1, ln) for idx, ln in enumerate(text.split("\n"))], None
 
 
 def run_security_gate(
@@ -162,15 +100,19 @@ def run_security_gate(
     if added_lines is not None:
         by_file = added_lines
         expected_files: list[str] = []
-    elif snapshot is not None:
+    else:
+        if snapshot is None:
+            try:
+                snapshot = capture_uncommitted(worktree_path)
+            except SnapshotError as exc:
+                return changes_unavailable("security", exc)
+        worktree_path = Path(snapshot.worktree_path)
         by_file = {k: list(v) for k, v in snapshot.added_lines.items()}
         deleted_set = set(snapshot.deleted_files)
         expected_files = [f for f in snapshot.changed_files if f not in deleted_set]
-    else:
-        by_file, expected_files = _added_lines_by_file(worktree_path)
 
     for rel_file in expected_files:
-        if rel_file.endswith(("Test.kt", "Tests.kt", "Test.java")):
+        if _is_exempt(rel_file):
             continue
         file_lines, err = _read_scannable_lines(worktree_path, rel_file)
         if err is not None:
@@ -187,7 +129,7 @@ def run_security_gate(
             by_file[rel_file] = file_lines
 
     for rel_file, lines in by_file.items():
-        if rel_file.endswith(("Test.kt", "Tests.kt", "Test.java")):
+        if _is_exempt(rel_file):
             continue
         for line_no, text in lines:
             for rule_id, msg in scan_line_for_secrets(text):
@@ -220,37 +162,27 @@ def run_security_gate(
                     )
 
     if snapshot is not None and snapshot.base_sha:
-        hist_res = subprocess.run(
-            [
-                "git",
-                "-c",
-                "diff.noprefix=false",
-                "-c",
-                "diff.mnemonicPrefix=false",
-                "log",
-                "-p",
-                "--no-color",
-                "--no-ext-diff",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "-U0",
-                f"{snapshot.base_sha}..HEAD",
-            ],
-            cwd=worktree_path,
-            capture_output=True,
-            check=False,
-        )
-        if hist_res.returncode == 0 and hist_res.stdout:
-            hist_lines = _parse_added_lines(hist_res.stdout.decode("utf-8", errors="replace"))
-            for rel_file, lines in hist_lines.items():
-                if rel_file.endswith(("Test.kt", "Tests.kt", "Test.java")):
+        try:
+            history = diff_branch_history(worktree_path, snapshot.base_sha)
+        except SnapshotError as exc:
+            return changes_unavailable("security", exc)
+        reported: set[tuple[str, str, str]] = set()
+        for commit, diff in history:
+            for rel_file, commit_lines in diff.added_lines.items():
+                if _is_exempt(rel_file):
                     continue
-                for line_no, text in lines:
+                for line_no, text in commit_lines:
                     for rule_id, msg in scan_line_for_secrets(text):
+                        if (rel_file, text, rule_id) in reported:
+                            continue
+                        reported.add((rel_file, text, rule_id))
                         findings.append(
                             Finding(
                                 severity="error",
-                                message=f"{msg} (in newly delivered branch history)",
+                                message=(
+                                    f"{msg} (in newly delivered branch history, "
+                                    f"commit {commit[:12]})"
+                                ),
                                 file=rel_file,
                                 line=line_no,
                                 rule=rule_id,

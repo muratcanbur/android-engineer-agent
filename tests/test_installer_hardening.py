@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -140,3 +141,94 @@ def test_interrupted_install_rolls_back_to_pre_install_tree(
     assert not (project / ".aea" / "install-manifest.json").exists()
     assert not (project / ".agents").exists()
 
+
+def _all_files(root: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_overwrite_backs_up_and_uninstall_restores(tmp_path: Path) -> None:
+    texts = {
+        ".aea/authority.yaml": "forbidden: ['legal/**']\n",
+        ".claude/skills/kotlin/SKILL.md": "USER SKILL\n",
+        ".codex/config.toml": 'model = "x"\n',
+        "CLAUDE.md": "# Mine\n",
+    }
+    files = {tmp_path / rel: text for rel, text in texts.items()}
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    res = install_suite("all", project_dir=tmp_path, on_conflict="overwrite")
+    assert all(p.read_text(encoding="utf-8") != text for p, text in files.items())
+    copies = {Path(p): Path(c).read_text(encoding="utf-8") for p, c in res["backups"].items()}
+    assert copies == files
+
+    # A second install must neither back up AEA's own files nor lose the first backup.
+    again = install_suite("all", project_dir=tmp_path, on_conflict="overwrite")
+    assert again["backups"] == {}
+    un = uninstall_suite(project_dir=tmp_path)
+    assert set(un["restored"]) == {str(p) for p in files}
+    assert {p: p.read_text(encoding="utf-8") for p in files} == files
+
+
+def test_failed_overwrite_leaves_everything_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
+    before = _all_files(tmp_path)
+    import aea.installer as installer_mod
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(installer_mod, "_save_manifest", fail)
+    with pytest.raises(OSError, match="disk full"):
+        install_suite("claude", project_dir=tmp_path, on_conflict="overwrite")
+    assert _all_files(tmp_path) == before
+    assert not (tmp_path / ".aea").exists()
+
+
+def test_old_hook_is_replaced_and_uninstall_removes_only_ours(tmp_path: Path) -> None:
+    mine = {"type": "command", "command": "mine"}
+    old = {"type": "command", "command": "python3 -m aea hook pre-tool-use"}
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    entry = {"matcher": "Edit", "hooks": [mine, old]}
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8")
+
+    install_suite("claude", project_dir=tmp_path)
+    text = settings.read_text(encoding="utf-8")
+    assert text.count("-m aea hook") == text.count("-P -m aea hook") == 1
+
+    uninstall_suite(project_dir=tmp_path)
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [mine]}]}
+    }
+
+
+def test_uninstall_never_touches_files_outside_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "app"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    notes = tmp_path / "CLAUDE.md"
+    notes.write_text("<!-- BEGIN AEA -->\nx\n<!-- END AEA -->\n", encoding="utf-8")
+    manifest = project / ".aea" / "install-manifest.json"
+    manifest.parent.mkdir(parents=True)
+    (project / "link").symlink_to(tmp_path)
+    inside = project / "inside.txt"
+    inside.write_text("x", encoding="utf-8")
+    digest = hashlib.sha256(b"x").hexdigest()
+    paths = [str(outside), f"{project}/../outside.txt", str(project / "link" / "outside.txt")]
+    data = {
+        "managed_files": {**dict.fromkeys(paths, digest), str(inside): digest},
+        "merged_files": [str(notes)],
+        "backups": {str(inside): str(notes)},
+    }
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    before = notes.read_text(encoding="utf-8")
+
+    un = uninstall_suite(project_dir=project)
+    assert outside.exists()
+    assert notes.read_text(encoding="utf-8") == before
+    assert set(un["preserved"]) == {*paths, str(notes)}
+    assert un["removed"] == [str(inside)]

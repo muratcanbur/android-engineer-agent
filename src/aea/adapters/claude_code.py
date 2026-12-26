@@ -60,7 +60,10 @@ def export_claude_code(suite_dir: Path, output_dir: Path) -> list[Path]:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{shlex.quote(sys.executable)} -m aea hook pre-tool-use",
+                            # -P: a file named aea.py in the project must not replace the hook.
+                            "command": (
+                                f"{shlex.quote(sys.executable)} -P -m aea hook pre-tool-use"
+                            ),
                         }
                     ],
                 }
