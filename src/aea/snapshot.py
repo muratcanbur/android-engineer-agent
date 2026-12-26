@@ -57,17 +57,51 @@ def _parse_added_lines(diff_text: str) -> dict[str, list[tuple[int, str]]]:
     result: dict[str, list[tuple[int, str]]] = {}
     current_file: str | None = None
     line_no = 0
+    old_rem = 0
+    new_rem = 0
+    in_hunk = False
     for raw in diff_text.splitlines():
+        if in_hunk and current_file is not None:
+            if raw.startswith("+"):
+                result[current_file].append((line_no, raw[1:]))
+                line_no += 1
+                new_rem = max(0, new_rem - 1)
+            elif raw.startswith("-"):
+                old_rem = max(0, old_rem - 1)
+            elif raw.startswith(" "):
+                line_no += 1
+                old_rem = max(0, old_rem - 1)
+                new_rem = max(0, new_rem - 1)
+            elif raw.startswith("\\"):
+                pass
+            else:
+                in_hunk = False
+            if old_rem == 0 and new_rem == 0:
+                in_hunk = False
+            if in_hunk or raw.startswith(("+", "-", " ", "\\")):
+                continue
+
         if raw.startswith("+++ b/"):
             current_file = raw[6:]
             result.setdefault(current_file, [])
+            in_hunk = False
         elif raw.startswith("+++ ") and raw[4:].startswith('"b/'):
-            # Unquote if git quoted anything
             current_file = raw[7:-1]
             result.setdefault(current_file, [])
+            in_hunk = False
         elif raw.startswith("@@ "):
-            m = re.search(r"\+(\d+)", raw)
-            line_no = int(m.group(1)) if m else 0
+            m = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
+            if m:
+                old_rem = int(m.group(2)) if m.group(2) is not None else 1
+                line_no = int(m.group(3))
+                new_rem = int(m.group(4)) if m.group(4) is not None else 1
+                in_hunk = old_rem > 0 or new_rem > 0
+            else:
+                m2 = re.search(r"\+(\d+)", raw)
+                line_no = int(m2.group(1)) if m2 else 0
+                old_rem = 0
+                new_rem = 0
+                in_hunk = True
         elif raw.startswith("+") and not raw.startswith("+++") and current_file:
             result[current_file].append((line_no, raw[1:]))
             line_no += 1
@@ -180,8 +214,24 @@ def capture_snapshot(
         if p not in changed:
             changed.append(p)
 
-    # 4. Unified diff between base_sha and canonical tree
-    diff_bytes = _git(["diff", "--no-color", "-U0", base_sha, tree_sha], cwd=worktree_path)
+    # 4. Unified diff between base_sha and canonical tree (controlled formatting)
+    diff_bytes = _git(
+        [
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "-U0",
+            base_sha,
+            tree_sha,
+        ],
+        cwd=worktree_path,
+    )
     diff_text = diff_bytes.decode("utf-8", errors="replace")
     added_map = _parse_added_lines(diff_text)
 
