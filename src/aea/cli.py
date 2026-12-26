@@ -15,8 +15,18 @@ from aea.gates.gradle_gate import run_gradle_gate
 from aea.gates.security_gate import run_security_gate
 from aea.gates.spec_gate import run_spec_gate
 from aea.installer import install_suite, uninstall_suite
+from aea.intelligence import (
+    analyze_change_impact,
+    code_outline,
+    discover_layered_conventions,
+    discover_module_graph,
+    discover_project_profile,
+    find_references,
+    find_symbols,
+)
 from aea.mcp_server import run_stdio_mcp
 from aea.models import Stage, TaskSize
+from aea.snapshot import capture_snapshot, resolve_git_identity
 from aea.workflow import (
     approve_paths,
     build_review_packet,
@@ -114,6 +124,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_uninstall = sub.add_parser("uninstall", help="Safely uninstall AEA-managed files.")
     p_uninstall.add_argument("--scope", choices=["project", "global"], default="project")
     p_uninstall.add_argument("--project-dir", type=Path, default=Path.cwd())
+
+    sub.add_parser("profile", help="Discover deterministic Android project profile (read-only).")
+    sub.add_parser("modules", help="Discover module graph, variants, and build logic (read-only).")
+
+    p_conv = sub.add_parser("conventions", help="Discover layered project conventions (read-only).")
+    p_conv.add_argument("--path", default=None, help="Optional relative target path for scoping.")
+
+    p_impact = sub.add_parser("impact", help="Analyze run-scoped change impact.")
+    p_impact.add_argument("--run-id", default=None, help="Run ID to analyze.")
+
+    p_code = sub.add_parser("code", help="Read-only Android code discovery tools.")
+    code_sub = p_code.add_subparsers(dest="code_command", required=True)
+    p_sym = code_sub.add_parser("symbols", help="Find Kotlin/Java symbols.")
+    p_sym.add_argument("--annotation", default=None)
+    p_sym.add_argument("--query", default=None)
+    p_sym.add_argument("--path-prefix", default=None)
+    p_sym.add_argument("--limit", type=int, default=50)
+
+    p_ref = code_sub.add_parser("references", help="Find textual code references.")
+    p_ref.add_argument("query")
+    p_ref.add_argument("--path-prefix", default=None)
+    p_ref.add_argument("--limit", type=int, default=50)
+
+    p_out = code_sub.add_parser("outline", help="Show declarations in a source file.")
+    p_out.add_argument("path")
 
     sub.add_parser("mcp", help="Run optional stdio MCP server.")
     return parser
@@ -231,6 +266,58 @@ def main(argv: list[str] | None = None) -> int:
         res = uninstall_suite(scope=args.scope, project_dir=args.project_dir)
         _print_json(res)
         return 0
+
+    if args.command == "profile":
+        _print_json(discover_project_profile(repo).to_dict())
+        return 0
+
+    if args.command == "modules":
+        _print_json(discover_module_graph(repo).to_dict())
+        return 0
+
+    if args.command == "conventions":
+        _print_json(discover_layered_conventions(repo, target_path=args.path).to_dict())
+        return 0
+
+    if args.command == "impact":
+        if args.run_id:
+            state = load_run(repo, args.run_id)
+            snap = capture_snapshot(Path(state.worktree_path), state.base_sha, state.repo_identity)
+        else:
+            base_sha, repo_id = resolve_git_identity(repo)
+            snap = capture_snapshot(repo, base_sha, repo_id)
+        _print_json(analyze_change_impact(snap).to_dict())
+        return 0
+
+    if args.command == "code":
+        if args.code_command == "symbols":
+            _print_json(
+                {
+                    "symbols": find_symbols(
+                        repo,
+                        annotation=args.annotation,
+                        query=args.query,
+                        path_prefix=args.path_prefix,
+                        limit=args.limit,
+                    )
+                }
+            )
+            return 0
+        if args.code_command == "references":
+            _print_json(
+                {
+                    "references": find_references(
+                        repo,
+                        query=args.query,
+                        path_prefix=args.path_prefix,
+                        limit=args.limit,
+                    )
+                }
+            )
+            return 0
+        if args.code_command == "outline":
+            _print_json(code_outline(repo, args.path))
+            return 0
 
     if args.command == "mcp":
         run_stdio_mcp(repo_path=repo)

@@ -8,6 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from aea.gates import run_all_gates
+from aea.intelligence import (
+    code_outline,
+    discover_layered_conventions,
+    discover_module_graph,
+    discover_project_profile,
+    find_references,
+    find_symbols,
+)
 from aea.models import Stage, TaskSize
 from aea.workflow import (
     build_review_packet,
@@ -92,6 +100,59 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["run_id"],
         },
     },
+    {
+        "name": "aea_project_profile",
+        "description": "Discover deterministic Android project profile (read-only).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "aea_project_modules",
+        "description": "Discover Gradle module graph, variants, and build logic (read-only).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "aea_conventions_get",
+        "description": "Discover layered project conventions with precedence and provenance.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+        },
+    },
+    {
+        "name": "aea_code_symbols",
+        "description": "Find Kotlin/Java symbols optionally filtered by annotation or query.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "annotation": {"type": "string"},
+                "query": {"type": "string"},
+                "path_prefix": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "aea_code_references",
+        "description": "Find textual references across project code files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "path_prefix": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "aea_code_outline",
+        "description": "List declarations in a relative source file inside the repository.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -154,6 +215,33 @@ def handle_tool_call(name: str, args: dict[str, Any], repo_path: Path) -> dict[s
     if name == "aea_deliver":
         state = deliver_run(repo_path, str(args["run_id"]))
         return {"status": state.status.value, "state": state.to_dict()}
+    if name == "aea_project_profile":
+        return discover_project_profile(repo_path).to_dict()
+    if name == "aea_project_modules":
+        return discover_module_graph(repo_path).to_dict()
+    if name == "aea_conventions_get":
+        return discover_layered_conventions(repo_path, target_path=args.get("path")).to_dict()
+    if name == "aea_code_symbols":
+        return {
+            "symbols": find_symbols(
+                repo_path,
+                annotation=args.get("annotation"),
+                query=args.get("query"),
+                path_prefix=args.get("path_prefix"),
+                limit=int(args.get("limit", 50)),
+            )
+        }
+    if name == "aea_code_references":
+        return {
+            "references": find_references(
+                repo_path,
+                query=str(args["query"]),
+                path_prefix=args.get("path_prefix"),
+                limit=int(args.get("limit", 50)),
+            )
+        }
+    if name == "aea_code_outline":
+        return code_outline(repo_path, str(args["path"]))
     raise ValueError(f"Unknown tool: {name}")
 
 
