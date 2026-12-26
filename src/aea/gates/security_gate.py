@@ -60,6 +60,23 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
+# Rules that only make sense in some files, by file name ending.
+_FILE_RULES: list[tuple[tuple[str, ...], str, re.Pattern[str], str]] = [
+    (
+        (".xml",),
+        "security.cleartext_traffic",
+        re.compile(r"""(?:usesCleartextTraffic|cleartextTrafficPermitted)\s*=\s*["']true["']"""),
+        "Unencrypted HTTP traffic is allowed.",
+    ),
+    (
+        (".gradle", ".gradle.kts", ".versions.toml"),
+        "security.insecure_url",
+        re.compile(r"""["']http://(?!localhost\b|127\.0\.0\.1\b|10\.0\.2\.2\b)"""),
+        "Unencrypted http:// address in a build file.",
+    ),
+]
+
+
 def _is_exempt(rel_file: str) -> bool:
     return (
         rel_file.endswith(("Test.kt", "Tests.kt", "Test.java"))
@@ -142,6 +159,17 @@ def run_security_gate(
                         rule=rule_id,
                     )
                 )
+            for endings, rule_id, pattern, msg in _FILE_RULES:
+                if rel_file.endswith(endings) and pattern.search(text):
+                    findings.append(
+                        Finding(
+                            severity="warning",
+                            message=msg,
+                            file=rel_file,
+                            line=line_no,
+                            rule=rule_id,
+                        )
+                    )
             for rule_id, pattern, msg in _RULES:
                 if pattern.search(text):
                     # Allow exported="true" if permission is declared on the same line

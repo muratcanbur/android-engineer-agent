@@ -27,7 +27,7 @@ understand ─▶ explore ─▶ spec ─▶ design ─▶ implement ─▶ veri
 - **Android Project Intelligence (`src/aea/intelligence/`)**:
   - Read-only project profiling (`profile`), static Gradle module/flavor/variant graph (`modules`), layered convention discovery (`conventions`), run-scoped change impact analysis (`impact`), and symbol/reference/outline search (`code`).
 - **Verification Engine (`src/aea/verification/` & `src/aea/gates/`)**:
-  - Dynamic variant- and module-aware Gradle verification plans, structured JUnit/Lint evidence with secret redaction and stale-report detection, manifest/dependency/secrets/Detekt scanners, bounded `adb` device/emulator verification, and strict AC-to-evidence validation.
+  - Dynamic variant- and module-aware Gradle verification plans, structured JUnit/Lint evidence with secret redaction and stale-report detection, secret, manifest and dependency checks, device tests on a chosen `adb` device or emulator (`--with-device`), and strict AC-to-evidence validation.
 - **Dual Control Plane & Safe Lifecycle**:
   - Identical contracts via CLI (`python3 -m aea ...`) and zero-dependency stdio MCP (`python3 -m aea mcp`).
   - Non-destructive `--on-conflict merge` installer and manifest-tracked `uninstall`.
@@ -73,7 +73,15 @@ uv sync --extra dev
 uv run aea install --target all --scope project --project-dir /path/to/android-app --on-conflict merge
 ```
 
-### 3. Inspect a Project & Run a Spec-Driven Task
+### 3. Check Your Changes
+
+```bash
+uv run aea --repo /path/to/android-app verify
+```
+
+`verify` compares your branch, including uncommitted work, with the default branch. It looks for secrets, protected files and weakened checks, then builds, tests and lints only the changed modules and those that depend on them. See the [operational guide](docs/operational-guide.md#check-the-current-changes) for options, exit codes and `.aea/config.toml`.
+
+### 4. Inspect a Project & Run a Spec-Driven Task
 
 ```bash
 # Read-only project intelligence

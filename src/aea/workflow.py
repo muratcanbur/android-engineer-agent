@@ -43,7 +43,7 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _resolve_trust_mode(explicit: str | None = None) -> str:
+def resolve_trust_mode(explicit: str | None = None) -> str:
     mode = (explicit or os.environ.get("AEA_TRUST_MODE", "advisory")).strip().lower()
     if mode not in ("advisory", "enforced"):
         raise ValueError(f"Invalid trust_mode '{mode}'; must be 'advisory' or 'enforced'.")
@@ -406,7 +406,7 @@ def start_run(
             f"Invalid on_dirty_baseline '{on_dirty_baseline}'; "
             "must be 'fail', 'ignore', or 'carry_over'."
         )
-    mode = _resolve_trust_mode(trust_mode)
+    mode = resolve_trust_mode(trust_mode)
     if mode == "enforced" and not _load_authority_secret():
         raise PermissionError(
             "Enforced trust mode requires an external authority secret "

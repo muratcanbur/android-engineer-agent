@@ -138,12 +138,7 @@ exit 0
     assert ev_to.status == "timed_out"
 
 
-def test_missing_zero_executed_and_stale_reports_fail_closed(
-    tmp_path: Path, monkeypatch
-) -> None:
-    import aea.verification.device as dev_mod
-    from aea.verification.device import DeviceTarget, run_instrumented_verification
-
+def test_missing_zero_executed_and_stale_reports_fail_closed(tmp_path: Path) -> None:
     gw = tmp_path / "gradlew"
     gw.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     gw.chmod(0o755)
@@ -197,17 +192,7 @@ def test_missing_zero_executed_and_stale_reports_fail_closed(
     assert ev_stale.status == "failed"
     assert ev_stale.junit is not None and ev_stale.junit.status == "stale"
 
-    # 4. Instrumented verification with missing report -> failed; no device -> not_verified
-    dev = DeviceTarget(serial="emulator-5554", state="device", is_emulator=True)
-    monkeypatch.setattr(dev_mod, "discover_devices", lambda adb_path=None: [dev])
-    inst_res = run_instrumented_verification(tmp_path, candidate_hash="c1")
-    assert inst_res.status == "failed"
-
-    monkeypatch.setattr(dev_mod, "discover_devices", lambda adb_path=None: [])
-    no_dev_res = run_instrumented_verification(tmp_path, candidate_hash="c1")
-    assert no_dev_res.status == "not_verified"
-
-    # 5. Valid fresh lint report -> passed
+    # 4. Valid fresh lint report -> passed
     lint_xml = tmp_path / "app" / "build" / "reports" / "lint-results-debug.xml"
     lint_xml.parent.mkdir(parents=True, exist_ok=True)
     gw.write_text(

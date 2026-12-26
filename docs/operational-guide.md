@@ -28,6 +28,36 @@ python3 -m aea --repo /path/to/android-app submit <run_id> --stage review --arti
 python3 -m aea --repo /path/to/android-app deliver <run_id>
 ```
 
+### Check the current changes
+
+`python3 -m aea verify` needs no run. It compares the working tree with the point where the branch left the default branch, so committed and uncommitted work both count.
+
+| Option | Effect |
+| :--- | :--- |
+| `--base <ref>` | Compare with another branch or commit |
+| `--with-device` | Also run the device tests of the affected modules; set `ANDROID_SERIAL` if several devices are connected |
+| `--approve <path> ...` | Approve protected files for this check; interactive terminal only, not in enforced trust mode |
+| `--json` | Print the full evidence |
+
+| Exit code | Result |
+| :--- | :--- |
+| 0 | Passed, or there are no changes |
+| 1 | Failed |
+| 2 | Protected files changed and need approval; Gradle was not started |
+| 3 | Incomplete: something could not be checked |
+
+Optional project settings go in `.aea/config.toml`, which must be committed:
+
+```toml
+[verify]
+project_path = "android"         # folder with the Gradle project, if not the root
+variants = ["demoDebug"]         # use these variants in modules that have them
+extra_tasks = ["checkLicenses"]  # always run these as well
+timeout_minutes = 30             # limit for the Gradle call
+```
+
+The settings are read from the commit the change is compared with, so a change cannot alter its own checks. A new or edited file takes effect once it is part of the base. Unknown settings are an error. `aea gate gradle` and runs use the same settings.
+
 ## 2. Trust Model & Approval Boundaries
 
 - **Default-Deny Authority**: The package-trusted baseline policy is loaded independently of target repositories; repository `.aea/authority.yaml` policies may only tighten (never weaken) rules, and the effective policy digest is pinned at `start_run`. Changes touching `approval_required` paths (e.g., `AndroidManifest.xml`, `build.gradle*`, `gradle/libs.versions.toml`) pause the run with `awaiting_approval`.
@@ -41,13 +71,13 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 - **Dynamic Planner-Wired Gradle Verification**: `gradle_gate` uses `discover_module_graph`, `analyze_change_impact`, and `build_verification_plan` to run affected JVM (`:module:test`) and Android variant/flavor tasks rather than hard-coded debug tasks, in a single Gradle call. JUnit and Lint reports must be fresh, or confirmed as up to date by Gradle. Modules without tests are listed as `untested_modules`. If an affected module cannot be identified, the result is `incomplete` and names it.
 - **Engine-Bound Acceptance Criteria**: `spec_gate` delegates to `ac_validator.validate_acceptance_evidence`, binding `verify.json` to `candidate_hash`, `spec_digest`, and engine-generated `task_evidences` / JUnit test IDs, while requiring external authority attestation for `manual_exception` entries in enforced mode.
 - **Sensitive Output Redaction**: Command output tails, persisted `gate_history` in `state.json`/`state.json.bak`, `report.md`, and surfaced CLI errors are redacted via `redact_secrets` before persistence or display.
-- **Anti-Weakening Conventions Gate**: Blocks unapproved `@Ignore`, `@Disabled`, deleted test files, removed `@Test` cases, and unapproved `@Suppress`/`@SuppressLint` suppressions while allowing explicitly justified/approved suppressions.
+- **Anti-Weakening Conventions Gate**: Blocks entries added to lint and detekt baselines, and unapproved `@Ignore`, `@Disabled`, deleted test files, removed `@Test` cases, and unapproved `@Suppress`/`@SuppressLint` suppressions while allowing explicitly justified/approved suppressions.
 - **Nested Android Subprojects & Dirty Baseline Handling**: `start` validates and persists `project_subpath` (e.g. `android/`) so Gradle verification targets the nested root while keeping git snapshots/gates worktree-wide; dirty source repositories fail by default unless `on_dirty_baseline` (`ignore` or `carry_over`) is explicitly chosen.
 
 ## 3. CLI & MCP Reference
 
-- **CLI**: `start`, `status`, `approve`, `submit`, `gate`, `review-packet`, `deliver`, `recover`, `export`, `install`, `uninstall`, `profile`, `modules`, `conventions`, `impact`, `code {symbols,references,outline}` (partial regex-based static coverage), `mcp`.
-- **MCP Tools**: `aea_start`, `aea_status`, `aea_approve` (blocked), `aea_submit`, `aea_gate_run`, `aea_review_packet`, `aea_deliver`, `aea_project_profile`, `aea_project_modules`, `aea_conventions_get`, `aea_code_symbols`, `aea_code_references`, `aea_code_outline`.
+- **CLI**: `verify`, `start`, `status`, `approve`, `submit`, `gate`, `review-packet`, `deliver`, `recover`, `export`, `install`, `uninstall`, `profile`, `modules`, `conventions`, `impact`, `code {symbols,references,outline}` (partial regex-based static coverage), `mcp`.
+- **MCP Tools**: `aea_verify`, `aea_start`, `aea_status`, `aea_approve` (blocked), `aea_submit`, `aea_gate_run`, `aea_review_packet`, `aea_deliver`, `aea_project_profile`, `aea_project_modules`, `aea_conventions_get`, `aea_code_symbols`, `aea_code_references`, `aea_code_outline`.
 - **Protocol & Error Contract**: Both CLI and MCP return structured, secret-redacted JSON errors (`{"error": ..., "status": ...}`) without raw tracebacks; MCP supports `initialize`, `ping`, `tools/list`, `tools/call`, and silently ignores JSON-RPC notifications (messages without `id`).
 
 ## 4. Android Support Matrix & Limitations
@@ -63,6 +93,6 @@ python3 -m aea --repo /path/to/android-app deliver <run_id>
 ## 5. Evidence Interpretation, Recovery & Rollback
 
 - **JUnit & Lint Statuses**: Only `executed_passed` (non-zero tests, 0 failures/errors) counts as passing unit/instrumented test execution, and only `passed` counts for lint; `missing`, `no_tests`, `all_skipped`, `malformed`, and `stale` reports fail closed even on exit code 0.
-- **Device Statuses**: Unavailable or `unauthorized` adb targets report `not_verified` (never fabricated success).
+- **Device Tests**: They run only with `--with-device`. Without exactly one usable device, or one chosen with `ANDROID_SERIAL`, the result is `incomplete`.
 - **State Recovery**: If `.aea/runs/<run-id>/state.json` is corrupted, `load_run` fails closed without auto-resuming untrusted state. Run `python3 -m aea recover <run-id>` to validate `state.json.bak` (HMAC state MAC in enforced mode, stage transition order, candidate trees, policy digest, and artifact digests) and atomically restore `state.json`.
 - **Rollback**: Remove an active run worktree via `git worktree remove .aea/worktrees/<run_id>` and uninstall AEA-managed files with `python3 -m aea uninstall --scope project --project-dir <repo>`.

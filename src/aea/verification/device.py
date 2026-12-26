@@ -1,4 +1,4 @@
-"""Bounded, explicit Android device/emulator discovery and instrumented verification."""
+"""Find the adb device or emulator to run instrumented tests on."""
 
 from __future__ import annotations
 
@@ -6,18 +6,9 @@ import os
 import re
 import shutil
 import subprocess
-import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-
-from aea.verification.evidence import JUnitSummary, parse_junit_reports, redact_secrets
-
-_SUPPORTED_SCENARIOS = {
-    "rotation": "aea.scenario.rotation",
-    "process_recreation": "aea.scenario.process_recreation",
-    "configuration_change": "aea.scenario.configuration_change",
-}
 
 
 @dataclass(frozen=True)
@@ -34,28 +25,6 @@ class DeviceTarget:
         return asdict(self)
 
 
-@dataclass
-class InstrumentedVerificationResult:
-    """Structured result for device/emulator instrumented verification."""
-
-    status: str  # "passed" | "failed" | "not_verified" | "timed_out"
-    task: str
-    candidate_hash: str
-    device: DeviceTarget | None = None
-    scenarios: list[str] = field(default_factory=list)
-    exit_code: int | None = None
-    duration_seconds: float = 0.0
-    junit: JUnitSummary | None = None
-    diagnostics_tail: str = ""
-    reason: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["device"] = self.device.to_dict() if self.device else None
-        data["junit"] = self.junit.to_dict() if self.junit else None
-        return data
-
-
 def resolve_adb_binary(adb_path: str | None = None) -> str | None:
     """Locate adb on PATH or standard Android SDK locations."""
     if adb_path:
@@ -63,9 +32,12 @@ def resolve_adb_binary(adb_path: str | None = None) -> str | None:
     found = shutil.which("adb")
     if found:
         return found
-    sdk_adb = Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / "adb"
-    if sdk_adb.exists():
-        return str(sdk_adb)
+    home = Path.home()
+    sdks = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
+    for sdk in [*filter(None, sdks), home / "Library/Android/sdk", home / "Android/Sdk"]:
+        sdk_adb = Path(sdk) / "platform-tools" / "adb"
+        if sdk_adb.exists():
+            return str(sdk_adb)
     return None
 
 
@@ -154,106 +126,7 @@ def select_device(
         serials = ", ".join(d.serial for d in online)
         return (
             None,
-            f"Multiple online devices found ({serials}); specify target_serial explicitly.",
+            f"Multiple online devices found ({serials}); choose one explicitly "
+            "with ANDROID_SERIAL.",
         )
     return online[0], None
-
-
-def run_instrumented_verification(
-    project_root: Path,
-    task: str = "connectedDebugAndroidTest",
-    target_serial: str | None = None,
-    scenarios: list[str] | None = None,
-    candidate_hash: str = "",
-    timeout_seconds: int = 900,
-    adb_path: str | None = None,
-) -> InstrumentedVerificationResult:
-    """Run bounded instrumented tests on an explicitly selected device/emulator."""
-    root = project_root.resolve()
-    devices = discover_devices(adb_path=adb_path)
-    device, reason = select_device(devices, preferred_serial=target_serial)
-    requested_scenarios = sorted(set(scenarios or []))
-
-    if device is None:
-        return InstrumentedVerificationResult(
-            status="not_verified",
-            task=task,
-            candidate_hash=candidate_hash,
-            scenarios=requested_scenarios,
-            reason=reason or "Device unavailable (not verified).",
-        )
-
-    gradlew = root / "gradlew"
-    if not gradlew.exists():
-        return InstrumentedVerificationResult(
-            status="not_verified",
-            task=task,
-            candidate_hash=candidate_hash,
-            device=device,
-            scenarios=requested_scenarios,
-            reason="Missing ./gradlew wrapper; cannot run instrumented verification.",
-        )
-
-    cmd = [str(gradlew), task, "--no-daemon"]
-    for sc in requested_scenarios:
-        arg_key = _SUPPORTED_SCENARIOS.get(sc)
-        if not arg_key:
-            return InstrumentedVerificationResult(
-                status="not_verified",
-                task=task,
-                candidate_hash=candidate_hash,
-                device=device,
-                scenarios=requested_scenarios,
-                reason=f"Unsupported lifecycle/device scenario: '{sc}'.",
-            )
-        cmd.append(f"-Pandroid.testInstrumentationRunnerArguments.{arg_key}=true")
-
-    env = dict(os.environ)
-    env["ANDROID_SERIAL"] = device.serial
-
-    start = time.time()
-    min_mtime = start - 0.05
-    try:
-        res = subprocess.run(
-            cmd,
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return InstrumentedVerificationResult(
-            status="timed_out",
-            task=task,
-            candidate_hash=candidate_hash,
-            device=device,
-            scenarios=requested_scenarios,
-            duration_seconds=round(time.time() - start, 3),
-            reason=f"Instrumented task {task} timed out after {timeout_seconds}s.",
-        )
-
-    duration = round(time.time() - start, 3)
-    tail = redact_secrets("\n".join((res.stdout + "\n" + res.stderr).splitlines()[-40:]))
-    junit = parse_junit_reports(
-        root,
-        ["app/build/outputs/androidTest-results/connected", "build/outputs/androidTest-results"],
-        min_mtime=min_mtime,
-    )
-
-    passed = res.returncode == 0 and junit.status == "executed_passed"
-    return InstrumentedVerificationResult(
-        status="passed" if passed else "failed",
-        task=task,
-        candidate_hash=candidate_hash,
-        device=device,
-        scenarios=requested_scenarios,
-        exit_code=res.returncode,
-        duration_seconds=duration,
-        junit=junit,
-        diagnostics_tail=tail,
-        reason=(
-            "Instrumented verification passed." if passed else "Instrumented verification failed."
-        ),
-    )

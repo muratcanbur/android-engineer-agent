@@ -2,29 +2,46 @@
 
 from __future__ import annotations
 
-import shutil
+import os
 import subprocess
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
+from aea.config import ConfigError, ProjectConfig, load_config
 from aea.gates.authority_gate import run_authority_gate
 from aea.gates.security_gate import run_security_gate
 from aea.intelligence.graph import discover_module_graph
-from aea.intelligence.impact import analyze_change_impact
+from aea.intelligence.impact import analyze_change_impact, is_docs_only
 from aea.models import Finding, GateResult
 from aea.paths import is_within_root, normalize_rel_path
-from aea.snapshot import ChangeSnapshot
+from aea.snapshot import ChangeSnapshot, SnapshotError, resolve_git_identity
+from aea.verification.device import discover_devices, select_device
 from aea.verification.evidence import execute_planned_tasks, redact_secrets
 from aea.verification.planner import build_verification_plan
 
 
-def _has_connected_device() -> bool:
-    if not shutil.which("adb"):
-        return False
-    res = subprocess.run(["adb", "devices"], capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        return False
-    lines = [ln.strip() for ln in res.stdout.splitlines()[1:] if ln.strip()]
-    return any(ln.endswith("\tdevice") or " device" in ln for ln in lines)
+def _in_subproject(snapshot: ChangeSnapshot, root: Path, prefix: str) -> ChangeSnapshot | None:
+    """Narrow a snapshot to the files below prefix, or return None if there are none."""
+
+    def inside(paths: Iterable[str]) -> tuple[str, ...]:
+        return tuple(p[len(prefix) :] for p in paths if p.startswith(prefix))
+
+    # The old location of a moved file counts as a deletion there.
+    moved = inside(old for old, _ in snapshot.renamed_files)
+    changed = tuple(sorted({*inside(snapshot.changed_files), *moved}))
+    if not changed:
+        return None
+    return replace(
+        snapshot,
+        worktree_path=str(root),
+        changed_files=changed,
+        deleted_files=tuple(sorted({*inside(snapshot.deleted_files), *moved})),
+        renamed_files=(),
+        untracked_files=(),
+        diff_text="",
+        added_lines={},
+    )
 
 
 def run_gradle_gate(
@@ -40,6 +57,21 @@ def run_gradle_gate(
     project_subpath: str = "",
 ) -> GateResult:
     """Run ./gradlew verification tasks in the worktree (fails closed if wrapper missing)."""
+    config = ProjectConfig()
+    try:
+        commit = snapshot.base_sha if snapshot else resolve_git_identity(worktree_path)[0]
+        config = load_config(worktree_path, commit)
+    except SnapshotError:
+        pass  # Not a git repository, or no commit yet: there is no config to read.
+    except ConfigError as exc:
+        return GateResult(
+            gate="gradle",
+            passed=False,
+            status="blocked",
+            summary=str(exc),
+            findings=[Finding(severity="error", message=str(exc), rule="gradle.bad_config")],
+        )
+    project_subpath = project_subpath or config.project_path
     gradle_root = worktree_path
     if project_subpath and project_subpath != ".":
         try:
@@ -141,6 +173,20 @@ def run_gradle_gate(
                 evidence={"blocked_by_safety_gate": True},
             )
 
+    if tasks is None and snapshot is not None and is_docs_only(snapshot):
+        return GateResult(
+            gate="gradle",
+            passed=True,
+            status="passed",
+            summary="No Gradle tasks required: only documentation changed.",
+            evidence={
+                "tasks": [],
+                "scope": "none",
+                "affected_modules": [],
+                "candidate_hash": snapshot.candidate_hash,
+            },
+        )
+
     if tasks is None:
         graph = discover_module_graph(
             gradle_root,
@@ -155,39 +201,30 @@ def run_gradle_gate(
         if graph.modules or has_settings:
             impact = None
             if snapshot is not None:
-                if gradle_root == worktree_path:
-                    impact = analyze_change_impact(snapshot, graph=graph)
-                else:
-                    sub_prefix = normalize_rel_path(project_subpath).rstrip("/") + "/"
-                    sub_changed = tuple(
-                        p[len(sub_prefix) :]
-                        for p in snapshot.changed_files
-                        if p.startswith(sub_prefix)
-                    )
-                    if sub_changed:
-                        sub_snap = ChangeSnapshot(
-                            base_sha=snapshot.base_sha,
-                            repo_identity=snapshot.repo_identity,
-                            worktree_path=str(gradle_root),
-                            changed_files=sub_changed,
-                            deleted_files=tuple(
-                                p[len(sub_prefix) :]
-                                for p in snapshot.deleted_files
-                                if p.startswith(sub_prefix)
-                            ),
-                            renamed_files=(),
-                            untracked_files=(),
-                            diff_text="",
-                            tree_sha=snapshot.tree_sha,
-                            candidate_hash=snapshot.candidate_hash,
-                        )
-                        impact = analyze_change_impact(sub_snap, graph=graph)
+                scoped: ChangeSnapshot | None = snapshot
+                if gradle_root != worktree_path:
+                    prefix = normalize_rel_path(project_subpath).rstrip("/") + "/"
+                    scoped = _in_subproject(snapshot, gradle_root, prefix)
+                if scoped is not None:
+                    impact = analyze_change_impact(scoped, graph=graph)
             plan = build_verification_plan(
                 gradle_root,
                 impact=impact,
                 graph=graph,
                 target_variants=target_variants,
+                preferred_variants=config.variants,
+                extra_tasks=config.extra_tasks,
+                with_device=with_device,
             )
+            scope_evidence = {
+                "scope": plan.scope,
+                "affected_modules": impact.all_affected_modules
+                if impact
+                else [m.path for m in graph.modules],
+                "scope_reasons": impact.escalation_reasons if impact else [],
+                "discovery_mode": graph.discovery_mode,
+                "candidate_hash": snapshot.candidate_hash if snapshot else None,
+            }
             if plan.blocked:
                 return GateResult(
                     gate="gradle",
@@ -203,8 +240,7 @@ def run_gradle_gate(
                     ],
                     evidence={
                         "missing_or_unsupported": plan.missing_or_unsupported,
-                        "discovery_mode": graph.discovery_mode,
-                        "candidate_hash": snapshot.candidate_hash if snapshot else None,
+                        **scope_evidence,
                     },
                 )
             if not plan.tasks:
@@ -215,14 +251,36 @@ def run_gradle_gate(
                     summary=f"No Gradle tasks required (scope={plan.scope}).",
                     evidence={
                         "tasks": [],
-                        "scope": plan.scope,
-                        "discovery_mode": graph.discovery_mode,
-                        "candidate_hash": snapshot.candidate_hash if snapshot else None,
+                        **scope_evidence,
                     },
                 )
 
+            env: dict[str, str] = {}
+            if any(pt.category == "device_test" for pt in plan.tasks):
+                device, reason = select_device(discover_devices(), os.environ.get("ANDROID_SERIAL"))
+                if device is None:
+                    message = f"Device tests were requested. {reason}"
+                    return GateResult(
+                        gate="gradle",
+                        passed=False,
+                        status="incomplete",
+                        summary=message,
+                        findings=[
+                            Finding(severity="error", message=message, rule="gradle.no_device")
+                        ],
+                        evidence=scope_evidence,
+                    )
+                env["ANDROID_SERIAL"] = device.serial
+                scope_evidence["device"] = device.to_dict()
+
             cand_hash = snapshot.candidate_hash if snapshot else ""
-            evidences = execute_planned_tasks(gradle_root, plan.tasks, candidate_hash=cand_hash)
+            evidences = execute_planned_tasks(
+                gradle_root,
+                plan.tasks,
+                candidate_hash=cand_hash,
+                timeout_seconds=config.timeout_minutes and config.timeout_minutes * 60,
+                env=env,
+            )
             task_names = [pt.task for pt in plan.tasks]
             failed_evs = [
                 (pt, ev)
@@ -253,8 +311,7 @@ def run_gradle_gate(
                     evidence={
                         "tasks": task_names,
                         "task_evidences": [ev.to_dict() for ev in evidences],
-                        "discovery_mode": graph.discovery_mode,
-                        "candidate_hash": cand_hash or None,
+                        **scope_evidence,
                     },
                 )
 
@@ -272,6 +329,8 @@ def run_gradle_gate(
             summary = f"Gradle passed ({len(task_names)} planned task(s)): " + ", ".join(task_names)
             if untested:
                 summary += f". No unit tests in: {', '.join(untested)}"
+            if with_device and not env:
+                summary += ". The affected modules have no device tests"
             return GateResult(
                 gate="gradle",
                 passed=True,
@@ -281,16 +340,12 @@ def run_gradle_gate(
                     "untested_modules": untested,
                     "tasks": task_names,
                     "task_evidences": [ev.to_dict() for ev in evidences],
-                    "discovery_mode": graph.discovery_mode,
-                    "candidate_hash": cand_hash or None,
+                    **scope_evidence,
                 },
             )
 
     selected_tasks = list(tasks or ["assembleDebug", "testDebugUnitTest", "lintDebug"])
-    if (
-        (with_device or _has_connected_device())
-        and "connectedDebugAndroidTest" not in selected_tasks
-    ):
+    if with_device and "connectedDebugAndroidTest" not in selected_tasks:
         selected_tasks.append("connectedDebugAndroidTest")
 
     cmd = [str(gradlew), *selected_tasks, "--no-daemon"]
