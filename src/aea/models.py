@@ -111,6 +111,7 @@ class RunState:
     artifacts: dict[str, str] = field(default_factory=dict)
     artifact_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     verified_candidate_hash: str = ""
+    policy_digest: str = ""
     implementer_id: str = ""
     review_verdict: str | None = None
     review_record: dict[str, Any] = field(default_factory=dict)
@@ -145,6 +146,7 @@ class RunState:
             artifacts=dict(data.get("artifacts", {})),
             artifact_records=dict(data.get("artifact_records", {})),
             verified_candidate_hash=data.get("verified_candidate_hash", ""),
+            policy_digest=data.get("policy_digest", ""),
             implementer_id=data.get("implementer_id", ""),
             review_verdict=data.get("review_verdict"),
             review_record=dict(data.get("review_record", {})),

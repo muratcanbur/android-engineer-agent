@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from aea.gates import run_gates_for_stage
-from aea.gates.authority_gate import classify_path, load_authority_policy, run_authority_gate
+from aea.gates.authority_gate import (
+    AuthorityPolicyError,
+    classify_path,
+    compute_policy_digest,
+    load_authority_policy,
+    run_authority_gate,
+)
 from aea.models import (
     AuthorityDecision,
     GateResult,
@@ -215,6 +221,7 @@ def start_run(
         worktree_path = repo_path
 
     run_dir.mkdir(parents=True, exist_ok=True)
+    effective_policy = load_authority_policy(worktree_path, trusted_repo_path=repo_path)
     state = RunState(
         run_id=run_id,
         task=task,
@@ -226,11 +233,31 @@ def start_run(
         base_sha=base_sha,
         repo_identity=repo_identity,
         status=RunStatus.IN_PROGRESS,
+        policy_digest=compute_policy_digest(effective_policy),
         created_at=_now_iso(),
         updated_at=_now_iso(),
     )
     save_run(repo_path, state)
     return state
+
+
+def _verify_policy_digest(
+    repo_path: Path,
+    state: RunState,
+    snapshot: ChangeSnapshot | None = None,
+) -> dict[str, list[str]]:
+    """Verify the effective authority policy has not changed since run start."""
+    changed = set(snapshot.changed_files) if snapshot is not None else None
+    policy = load_authority_policy(
+        Path(state.worktree_path),
+        trusted_repo_path=repo_path,
+        candidate_changed_files=changed,
+    )
+    if state.policy_digest and compute_policy_digest(policy) != state.policy_digest:
+        state.status = RunStatus.BLOCKED
+        save_run(repo_path, state)
+        raise AuthorityPolicyError("Authority policy changed after run start; run invalidated.")
+    return policy
 
 
 def _valid_approved_paths(state: RunState, snapshot: ChangeSnapshot | None) -> list[str]:
@@ -288,11 +315,7 @@ def approve_paths(
             base_sha=state.base_sha,
             repo_identity=state.repo_identity,
         )
-        policy = load_authority_policy(
-            Path(state.worktree_path),
-            trusted_repo_path=repo_path,
-            candidate_changed_files=set(snapshot.changed_files),
-        )
+        policy = _verify_policy_digest(repo_path, state, snapshot=snapshot)
         for p in targets:
             if classify_path(p, policy) == AuthorityDecision.FORBIDDEN:
                 raise PermissionError(f"Forbidden path cannot be approved: '{p}'")
@@ -473,6 +496,7 @@ def _submit_stage_locked(
         )
 
     _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
+    _verify_policy_digest(repo_path, state, snapshot=snapshot)
 
     effective_approvals = _valid_approved_paths(state, snapshot)
     results = run_gates_for_stage(
@@ -588,6 +612,7 @@ def build_review_packet(repo_path: Path, run_id: str) -> dict[str, Any]:
         repo_identity=state.repo_identity,
     )
     _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
+    _verify_policy_digest(repo_path, state, snapshot=snapshot)
 
     spec_text = ""
     if "spec" in state.artifacts and Path(state.artifacts["spec"]).exists():
@@ -650,6 +675,7 @@ def _deliver_run_locked(
         save_run(repo_path, state)
         raise ValueError("Candidate changed after review; delivery blocked.")
     _verify_recorded_artifacts(repo_path, state, snapshot=snapshot)
+    _verify_policy_digest(repo_path, state, snapshot=snapshot)
 
     for gate_stage in (Stage.VERIFY.value, Stage.REVIEW.value):
         for gate_entry in state.gate_history.get(gate_stage, []):
