@@ -1,28 +1,43 @@
 name: Release
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       confirm_release:
-        description: "Type 'yes' to authorize release artifact build and publication"
+        description: "Type 'yes' to authorize dry-run release artifact build"
         required: true
         default: "no"
 
 jobs:
   build-and-verify:
-    if: ${{ github.event.inputs.confirm_release == 'yes' }}
+    if: ${{ github.ref_type == 'tag' || github.event.inputs.confirm_release == 'yes' }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@e4db8464a088ece1b920f60402e813ea4de65b8f # v4
 
       - name: Set up Python 3.12
         run: uv python install 3.12
+
+      - name: Validate release tag matches pyproject.toml version
+        if: ${{ github.ref_type == 'tag' }}
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          expected = "v" + tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          actual = os.environ["GITHUB_REF_NAME"]
+          assert actual == expected, f"Tag {actual} does not match pyproject.toml {expected}"
+          print(f"Verified tag {actual} == {expected}")
+          PY
 
       - name: Install locked dependencies and verify tests
         run: |
@@ -37,7 +52,6 @@ jobs:
           python3 -m venv /tmp/aea-clean-venv
           /tmp/aea-clean-venv/bin/pip install --quiet dist/*.whl
           /tmp/aea-clean-venv/bin/aea export --target all --output dist/bundles
-          # Upgrade smoke check
           /tmp/aea-clean-venv/bin/pip install --quiet --upgrade --force-reinstall dist/*.whl
           for target in antigravity claude codex; do
             tar --sort=name --mtime='UTC 2026-01-01' -czf "dist/aea-${target}.tar.gz" -C dist/bundles "${target}"
@@ -46,7 +60,17 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aea-release-artifacts
           path: dist/
+
+      - name: Publish GitHub Release
+        if: ${{ github.ref_type == 'tag' }}
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

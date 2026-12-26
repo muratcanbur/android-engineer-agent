@@ -80,8 +80,14 @@ For stdio MCP integration in your runtime, register:
 
 - [Operational Guide & CLI/MCP Reference](docs/operational-guide.md) — Quickstart, trust model, approval boundaries, evidence statuses, and rollback.
 - [Runtime Compatibility Matrix](docs/runtime-compatibility.md) — Parity across Claude Code, Codex, and Antigravity, plus install/upgrade/uninstall lifecycle.
-- [Evaluation Harness](evals/README.md) & [Benchmark Scoring](evals/benchmark/SCORING.md) — 20-task Android benchmark suite and paired A/B runner.
+- [Evaluation Harness](evals/README.md) & [Benchmark Scoring](evals/benchmark/SCORING.md) — 5-task Android benchmark suite with hidden checks and paired A/B runner.
 - [Changelog](CHANGELOG.md) — Release history.
+
+## Verification & Readiness Status
+
+- **Runtimes**: Claude Code (`2.1.358` settings/hook/MCP), Codex (`0.180.0` startup/config/`doctor`), and Antigravity (adapter/layout/MCP) verified in disposable workspaces without paid model inference; live end-to-end LLM sessions remain `NOT VERIFIED`.
+- **Android Builds**: Verified with real Gradle 9.6.1 + JDK 25.0.3 (`evals/fixtures/sample-app` `:core:data:test` and multi-module JUnit 5); connected Android emulator/device `adb` execution and offline `nowinandroid` heavyweight cloning remain `NOT VERIFIED`.
+- **Benchmarks**: 5-task suite with hidden regression checks and paired A/B analyzer; live paid paired model runs have not been executed.
 
 ## Development & Testing
 
